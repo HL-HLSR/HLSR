@@ -1,0 +1,399 @@
+{
+  "now": 1792152000000,
+  "version": "0.5.0",
+  "device": "Windows",
+  "scenarios": [
+    {
+      "name": "0.4.9: спасибо, 409, привязки, чужой профиль, выход везде",
+      "build": "win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ticket": "plain",
+      "session": {
+        "token": "hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc",
+        "profile": {"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      },
+      "account": {"steamId64":"76561198000000111","personaName":"Local runner"},
+      "setup": [{"file":"support-thanks-seen.json","utf8":"[\"p-old\",5,\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"p-seen\"]"}],
+      "routes": {
+        "POST /v2/runner/sync": [
+          {
+            "json": {
+              "profile": {
+                "steamId64": "76561198000000111",
+                "personaName": "Fake runner",
+                "registeredAt": "2026-10-05T10:00:00Z",
+                "games": {"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},
+                "details": {"status":"привет"},
+                "badges": ["verified","bughunter","booster","anniversary-2","anniversary-11"],
+                "generationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "subscriber": true,
+                "boosterSince": 1760000000,
+                "supporterSince": 1750000000,
+                "stylePreset": 3,
+                "perks": {"styles":true,"subscriber":{"active":true,"until":"2026-12-31T00:00:00Z"}},
+                "telegram": {"linked":true,"username":" kanoyo "},
+                "discordLink": {"linked":true,"username":"kanoyo","boosterSince":1760000000}
+              },
+              "supportThanks": [
+                {"id":"p-seen","kind":"subscription"},
+                {"id":"p-1","kind":"subscription","until":1767225600,"styles":true},
+                {"id":"p-2","kind":"donation","until":0},
+                {"id":"p-3","kind":"gift"},
+                {"id":5,"kind":"donation"},
+                null,
+                {"id":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","kind":"donation"},
+                {"id":"p-1","kind":"donation","until":1.5,"styles":"true"},
+                {"id":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","kind":"donation","until":253402300799},
+                "p-9",
+                {"id":"p-10","kind":"donation"},
+                {"id":"p-11","kind":"donation"}
+              ]
+            }
+          },
+          {
+            "json": {
+              "profile": {
+                "steamId64": "76561198000000111",
+                "personaName": "Fake runner",
+                "registeredAt": "2026-10-05T10:00:00Z",
+                "games": {"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},
+                "details": {"status":"привет"},
+                "badges": ["verified","bughunter","booster","anniversary-2","anniversary-11"],
+                "generationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "subscriber": true,
+                "boosterSince": 1760000000,
+                "supporterSince": 1750000000,
+                "stylePreset": 3,
+                "perks": {"styles":true,"subscriber":{"active":true,"until":"2026-12-31T00:00:00Z"}},
+                "telegram": {"linked":true,"username":" kanoyo "},
+                "discordLink": {"linked":true,"username":"kanoyo","boosterSince":1760000000}
+              },
+              "supportThanks": [{"id":"p-1","kind":"subscription"},{"id":"p-4","kind":"donation","until":253402300800}]
+            }
+          },
+          {
+            "json": {
+              "profile": {
+                "steamId64": "76561198000000111",
+                "personaName": "Fake runner",
+                "registeredAt": "2026-10-05T10:00:00Z",
+                "games": {"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},
+                "details": {"status":"привет"},
+                "badges": ["verified","bughunter","booster","anniversary-2","anniversary-11"],
+                "generationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "subscriber": true,
+                "boosterSince": 1760000000,
+                "supporterSince": 1750000000,
+                "stylePreset": 3,
+                "perks": {"styles":true,"subscriber":{"active":true,"until":"2026-12-31T00:00:00Z"}},
+                "telegram": {"linked":true,"username":" kanoyo "},
+                "discordLink": {"linked":true,"username":"kanoyo","boosterSince":1760000000}
+              },
+              "supportThanks": [{"id":"p-4","kind":"donation"},{"id":"p-5","kind":"subscription","until":1767225600}]
+            }
+          },
+          {"json":{"supportThanks":"p-6"}}
+        ],
+        "POST /v2/runner/customize": [
+          {"status":409,"json":{"error":"PERK_REQUIRED"}},
+          {"status":409,"json":{"error":"PRESET_UNKNOWN"}},
+          {"status":409,"json":{"error":"SPEEDRUN_TAKEN"}},
+          {"status":409,"json":{"error":"OTHER"}},
+          {"status":409,"body":"x"},
+          {"json":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stylePreset":2}}}
+        ],
+        "POST /v2/runner/speedrun/link": [{"status":409,"json":{"error":"SPEEDRUN_TAKEN"}}],
+        "POST /v2/runner/telegram/code": [{"json":{"status":"ok","code":"123456","expiresAt":1760000600}}],
+        "POST /v2/runner/telegram/unlink": [{"json":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","telegram":null}}}],
+        "POST /v2/runner/discord/code": [{"json":{"code":"654321","expiresAt":1760000600}},{"status":500}],
+        "POST /v2/runner/discord/unlink": [{"json":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","discordLink":{"linked":false}}}}],
+        "POST /v2/runner/profile": [
+          {
+            "json": {
+              "profile": {
+                "steamId64": "76561198000000222",
+                "personaName": "Fake runner",
+                "registeredAt": "2026-10-05T10:00:00Z",
+                "games": {"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},
+                "details": {},
+                "badges": ["verified"],
+                "generationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "subscriber": true,
+                "boosterSince": 1760000000,
+                "telegram": {"linked":true,"username":"other"}
+              },
+              "vote": {"value":1,"nextAt":null}
+            }
+          },
+          {"json":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+        ],
+        "POST /v2/runner/session/start": [{"json":{}}],
+        "POST /v2/runner/session/end": [{"json":{}}],
+        "POST /v2/runner/logout-all": [{"status":500,"json":{}},{"status":204},{"json":{"ok":true}}]
+      },
+      "steps": [
+        {"op":"construct"},
+        {"op":"snapshot"},
+        {"op":"ipc","channel":"runner-sync"},
+        {"op":"files"},
+        {"op":"snapshot"},
+        {"op":"ipc","channel":"runner-sync"},
+        {"op":"files"},
+        {"op":"stop"},
+        {"op":"construct"},
+        {"op":"ipc","channel":"runner-sync"},
+        {"op":"ipc","channel":"runner-sync"},
+        {"op":"files"},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":5}]},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":6}]},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":7}]},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":8}]},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":9}]},
+        {"op":"ipc","channel":"runner-customize","args":[{"stylePreset":2}]},
+        {"op":"ipc","channel":"runner-speedrun-link","args":["key"]},
+        {"op":"ipc","channel":"runner-telegram-code","args":["ignored"]},
+        {"op":"ipc","channel":"runner-telegram-unlink"},
+        {"op":"ipc","channel":"runner-discord-code"},
+        {"op":"ipc","channel":"runner-discord-code"},
+        {"op":"ipc","channel":"runner-discord-unlink"},
+        {"op":"ipc","channel":"runner-profile-view","args":["76561198000000222"]},
+        {"op":"ipc","channel":"runner-profile-view","args":["76561198000000111"]},
+        {"op":"gameStart","gameId":"hl1-won"},
+        {"op":"ipc","channel":"runner-logout-all"},
+        {"op":"snapshot"},
+        {"op":"ipc","channel":"runner-logout-all"},
+        {"op":"snapshot"},
+        {"op":"ipc","channel":"runner-logout-all"},
+        {"op":"authToken"},
+        {"op":"ipc","channel":"runner-logout-all"},
+        {"op":"ipc","channel":"runner-telegram-code"},
+        {"op":"ipc","channel":"runner-discord-unlink"},
+        {"op":"files"}
+      ],
+      "results": [
+        {"result":null,"events":[]},
+        {"result":{"#snapshot":"7b4e7a47a4e78fce","status":"signed-in","error":null,"signedIn":true},"events":[]},
+        {"result":{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true},"events":[["ticket",false],["supportThanks",{"id":"p-1","kind":"subscription","until":1767225600,"styles":true}],["supportThanks",{"id":"p-2","kind":"donation","until":null,"styles":false}],["supportThanks",{"id":"p-1","kind":"donation","until":null,"styles":false}],["supportThanks",{"id":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","kind":"donation","until":253402300799,"styles":false}],["change",{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"online-session.json":"{\"version\":1,\"plain\":{\"token\":\"hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc\",\"profile\":{\"steamId64\":\"76561198000000111\",\"personaName\":\"Fake runner\",\"registeredAt\":\"2026-10-05T10:00:00Z\",\"badges\":[\"verified\",\"bughunter\",\"booster\",\"anniversary-2\"],\"customBadges\":[],\"nick\":null,\"subscriber\":true,\"boosterSince\":1760000000,\"supporterSince\":1750000000,\"avatarFrame\":null,\"presence\":{\"online\":false,\"gameId\":null},\"games\":{\"hl1-won\":{\"gameId\":\"hl1-won\",\"totalPlaySeconds\":7200,\"launchCount\":3,\"lastLaunchAt\":\"2026-10-15T10:00:00Z\",\"lastExitAt\":null}},\"details\":{\"status\":\"Ð¿ÑÐ¸Ð²ÐµÑ\",\"pronouns\":\"\",\"country\":\"\",\"discord\":\"\",\"youtube\":\"\",\"twitch\":\"\",\"avatarUrl\":\"\",\"hideFromPlayers\":false,\"hideGame\":false},\"rating\":{\"score\":0,\"likes\":0,\"dislikes\":0,\"dubious\":false},\"deletionAt\":null,\"generationId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"perks\":{\"styles\":true,\"subscriber\":{\"active\":true,\"until\":\"2026-12-31T00:00:00Z\"}},\"stylePreset\":3,\"telegram\":{\"linked\":true,\"username\":\"kanoyo\"},\"discordLink\":{\"linked\":true,\"username\":\"kanoyo\",\"boosterSince\":1760000000}}}}","support-thanks-seen.json":"[\"p-old\",\"p-seen\",\"p-1\",\"p-2\",\"p-1\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]"},"events":[]},
+        {"result":{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true},"events":[]},
+        {"result":{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true},"events":[["ticket",false],["supportThanks",{"id":"p-4","kind":"donation","until":null,"styles":false}],["change",{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"online-session.json":"{\"version\":1,\"plain\":{\"token\":\"hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc\",\"profile\":{\"steamId64\":\"76561198000000111\",\"personaName\":\"Fake runner\",\"registeredAt\":\"2026-10-05T10:00:00Z\",\"badges\":[\"verified\",\"bughunter\",\"booster\",\"anniversary-2\"],\"customBadges\":[],\"nick\":null,\"subscriber\":true,\"boosterSince\":1760000000,\"supporterSince\":1750000000,\"avatarFrame\":null,\"presence\":{\"online\":false,\"gameId\":null},\"games\":{\"hl1-won\":{\"gameId\":\"hl1-won\",\"totalPlaySeconds\":7200,\"launchCount\":3,\"lastLaunchAt\":\"2026-10-15T10:00:00Z\",\"lastExitAt\":null}},\"details\":{\"status\":\"Ð¿ÑÐ¸Ð²ÐµÑ\",\"pronouns\":\"\",\"country\":\"\",\"discord\":\"\",\"youtube\":\"\",\"twitch\":\"\",\"avatarUrl\":\"\",\"hideFromPlayers\":false,\"hideGame\":false},\"rating\":{\"score\":0,\"likes\":0,\"dislikes\":0,\"dubious\":false},\"deletionAt\":null,\"generationId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"perks\":{\"styles\":true,\"subscriber\":{\"active\":true,\"until\":\"2026-12-31T00:00:00Z\"}},\"stylePreset\":3,\"telegram\":{\"linked\":true,\"username\":\"kanoyo\"},\"discordLink\":{\"linked\":true,\"username\":\"kanoyo\",\"boosterSince\":1760000000}}}}","support-thanks-seen.json":"[\"p-old\",\"p-seen\",\"p-1\",\"p-2\",\"p-1\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"p-4\"]"},"events":[]},
+        {"result":null,"events":[]},
+        {"result":null,"events":[]},
+        {"result":{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true},"events":[["ticket",false],["supportThanks",{"id":"p-5","kind":"subscription","until":1767225600,"styles":false}],["change",{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"#snapshot":"7b2f73f6a371859d","status":"signed-in","error":null,"signedIn":true},"events":[["ticket",false]]},
+        {"result":{"online-session.json":"{\"version\":1,\"plain\":{\"token\":\"hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc\",\"profile\":{\"steamId64\":\"76561198000000111\",\"personaName\":\"Fake runner\",\"registeredAt\":\"2026-10-05T10:00:00Z\",\"badges\":[\"verified\",\"bughunter\",\"booster\",\"anniversary-2\"],\"customBadges\":[],\"nick\":null,\"subscriber\":true,\"boosterSince\":1760000000,\"supporterSince\":1750000000,\"avatarFrame\":null,\"presence\":{\"online\":false,\"gameId\":null},\"games\":{\"hl1-won\":{\"gameId\":\"hl1-won\",\"totalPlaySeconds\":7200,\"launchCount\":3,\"lastLaunchAt\":\"2026-10-15T10:00:00Z\",\"lastExitAt\":null}},\"details\":{\"status\":\"Ð¿ÑÐ¸Ð²ÐµÑ\",\"pronouns\":\"\",\"country\":\"\",\"discord\":\"\",\"youtube\":\"\",\"twitch\":\"\",\"avatarUrl\":\"\",\"hideFromPlayers\":false,\"hideGame\":false},\"rating\":{\"score\":0,\"likes\":0,\"dislikes\":0,\"dubious\":false},\"deletionAt\":null,\"generationId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"perks\":{\"styles\":true,\"subscriber\":{\"active\":true,\"until\":\"2026-12-31T00:00:00Z\"}},\"stylePreset\":3,\"telegram\":{\"linked\":true,\"username\":\"kanoyo\"},\"discordLink\":{\"linked\":true,\"username\":\"kanoyo\",\"boosterSince\":1760000000}}}}","support-thanks-seen.json":"[\"p-old\",\"p-seen\",\"p-1\",\"p-2\",\"p-1\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"p-4\",\"p-5\"]"},"events":[]},
+        {"result":{"status":"error","code":"RUNNER_PERK_REQUIRED"},"events":[["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_PRESET_UNKNOWN"},"events":[["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_SPEEDRUN_TAKEN"},"events":[["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_HTTP_409"},"events":[["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_HTTP_409"},"events":[["ticket",false]]},
+        {"result":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stylePreset":2},"snapshot":{"#snapshot":"124adc52420545d5","status":"signed-in","error":null,"signedIn":true}},"events":[["ticket",false],["change",{"#snapshot":"124adc52420545d5","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"status":"error","code":"RUNNER_SPEEDRUN_TAKEN"},"events":[["ticket",false]]},
+        {"result":{"status":"ok","code":"123456","expiresAt":1760000600,"snapshot":{"#snapshot":"124adc52420545d5","status":"signed-in","error":null,"signedIn":true}},"events":[["ticket",false]]},
+        {"result":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","telegram":null},"snapshot":{"#snapshot":"89bcc2bb39b2dfae","status":"signed-in","error":null,"signedIn":true}},"events":[["ticket",false],["change",{"#snapshot":"89bcc2bb39b2dfae","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"code":"654321","expiresAt":1760000600,"snapshot":{"#snapshot":"89bcc2bb39b2dfae","status":"signed-in","error":null,"signedIn":true}},"events":[["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_HTTP_500"},"events":[["ticket",false]]},
+        {"result":{"profile":{"steamId64":"76561198000000111","personaName":"Fake runner","registeredAt":"2026-10-05T10:00:00Z","games":{"hl1-won":{"totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"details":{"status":"привет"},"badges":["verified"],"generationId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","discordLink":{"linked":false}},"snapshot":{"#snapshot":"89bcc2bb39b2dfae","status":"signed-in","error":null,"signedIn":true}},"events":[["ticket",false],["change",{"#snapshot":"89bcc2bb39b2dfae","status":"signed-in","error":null,"signedIn":true}]]},
+        {"result":{"account":{"signedIn":true,"steamId64":"76561198000000222","steamId2":"STEAM_0:0:19867247","personaName":"Fake runner","avatarDataUri":null,"connection":"connected"},"firstRunAt":"2026-10-05T10:00:00Z","achievements":[],"summary":{"unlocked":0,"total":0,"percent":0},"stats":{"totalSeconds":7200,"gamesPlayed":1,"launches":3,"best":{"gameId":"hl1-won","seconds":7200,"launcherId":"70"}},"badges":["verified"],"customBadges":[],"nick":null,"subscriber":true,"boosterSince":1760000000,"supporterSince":null,"avatarFrame":null,"details":{"status":"","pronouns":"","country":"","discord":"","youtube":"","twitch":"","avatarUrl":"","hideFromPlayers":false,"hideGame":false},"deletionAt":null,"games":{"hl1-won":{"gameId":"hl1-won","totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"rating":{"score":0,"likes":0,"dislikes":0,"dubious":false},"presence":{"online":false,"gameId":null,"launcherId":null},"perks":{"styles":false,"subscriber":null},"stylePreset":null,"telegram":{"linked":true,"username":"other"},"discordLink":{"linked":false,"username":null,"boosterSince":null},"vote":{"value":1,"nextAt":null}},"events":[["ticket",false]]},
+        {"result":{"account":{"signedIn":true,"steamId64":"76561198000000111","steamId2":"STEAM_0:1:19867191","personaName":"Fake runner","avatarDataUri":null,"connection":"connected"},"firstRunAt":"2026-10-05T10:00:00Z","achievements":[],"summary":{"unlocked":0,"total":0,"percent":0},"stats":{"totalSeconds":7200,"gamesPlayed":1,"launches":3,"best":{"gameId":"hl1-won","seconds":7200,"launcherId":"70"}},"badges":["verified"],"customBadges":[],"nick":null,"subscriber":false,"boosterSince":null,"supporterSince":null,"avatarFrame":null,"details":{"status":"привет","pronouns":"","country":"","discord":"","youtube":"","twitch":"","avatarUrl":"","hideFromPlayers":false,"hideGame":false},"deletionAt":null,"games":{"hl1-won":{"gameId":"hl1-won","totalPlaySeconds":7200,"launchCount":3,"lastLaunchAt":"2026-10-15T10:00:00Z","lastExitAt":null}},"rating":{"score":0,"likes":0,"dislikes":0,"dubious":false},"presence":{"online":false,"gameId":null,"launcherId":null},"perks":{"styles":false,"subscriber":null},"stylePreset":null,"telegram":{"linked":false,"username":null},"discordLink":{"linked":false,"username":null,"boosterSince":null},"vote":{"value":0,"nextAt":null}},"events":[["ticket",false]]},
+        {"result":null,"events":[["change",{"#snapshot":"90603e293c007d61","status":"signed-in","error":null,"signedIn":true}],["ticket",false]]},
+        {"result":{"status":"error","code":"RUNNER_HTTP_500"},"events":[["ticket",false],["ticket",false]]},
+        {"result":{"#snapshot":"5e2b79e5fe8f8c57","status":"signed-in","error":null,"signedIn":true},"events":[]},
+        {"result":{"status":"error","code":"RUNNER_NETWORK"},"events":[["ticket",false]]},
+        {"result":{"#snapshot":"5e2b79e5fe8f8c57","status":"signed-in","error":null,"signedIn":true},"events":[]},
+        {"result":{"#snapshot":"1ca888c5048d4498","status":"signed-out","error":null,"signedIn":false},"events":[["ticket",false],["change",{"#snapshot":"1ca888c5048d4498","status":"signed-out","error":null,"signedIn":false}],["consent",false]]},
+        {"result":null,"events":[]},
+        {"result":{"status":"error","code":"RUNNER_AUTH_REQUIRED"},"events":[]},
+        {"result":{"status":"error","code":"RUNNER_AUTH_REQUIRED"},"events":[]},
+        {"result":{"status":"error","code":"RUNNER_AUTH_REQUIRED"},"events":[]},
+        {"result":{"launch-days.json":"{\"last\":\"2026-10-16\",\"streak\":1,\"best\":1}","support-thanks-seen.json":"[\"p-old\",\"p-seen\",\"p-1\",\"p-2\",\"p-1\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"p-4\",\"p-5\"]"},"events":[]}
+      ],
+      "journal": [
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/sync",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"56"},
+          "body": "{\"personaName\":\"Local runner\",\"launcherVersion\":\"0.5.0\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/sync",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"56"},
+          "body": "{\"personaName\":\"Local runner\",\"launcherVersion\":\"0.5.0\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/sync",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"56"},
+          "body": "{\"personaName\":\"Local runner\",\"launcherVersion\":\"0.5.0\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/sync",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"56"},
+          "body": "{\"personaName\":\"Local runner\",\"launcherVersion\":\"0.5.0\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":5}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":6}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":7}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":8}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":9}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/customize",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"17"},
+          "body": "{\"stylePreset\":2}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/speedrun/link",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"16"},
+          "body": "{\"apiKey\":\"key\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/telegram/code",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/telegram/unlink",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/discord/code",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/discord/code",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/discord/unlink",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/profile",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"33"},
+          "body": "{\"steamId64\":\"76561198000000222\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/profile",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"33"},
+          "body": "{\"steamId64\":\"76561198000000111\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/session/start",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"102"},
+          "body": "{\"gameId\":\"hl1-won\",\"sessionToken\":\"0101010101010101010101010101010101010101010101010101010101010101\"}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/session/end",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"96"},
+          "body": "{\"sessionToken\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"sequence\":2}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/logout-all",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/logout-all",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        },
+        {
+          "server": "api",
+          "method": "POST",
+          "path": "/v2/runner/logout-all",
+          "query": "",
+          "headers": {"user-agent":"HLSR-Launcher/0.5.0","accept":"application/json","accept-encoding":"identity","authorization":"Bearer hlsr_0123456789abcdef_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_Tk-_abc","x-hlsr-build":"win32/0.5.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","x-hlsr-ticket":"<ticket>","content-type":"application/json","content-length":"2"},
+          "body": "{}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "$comment": "Слой для сцен со входом: runner-state — вошёл, ник-пресет developer; база — _base.json.",
+  "invoke": {
+    "runner-state": {
+      "status": "signed-in",
+      "userCode": null,
+      "expiresAt": null,
+      "error": null,
+      "ban": null,
+      "mute": null,
+      "account": {
+        "signedIn": true,
+        "steamId64": "76561199155902676",
+        "steamId2": "STEAM_0:0:597818474",
+        "personaName": "Kanoyo",
+        "avatarDataUri": null,
+        "connection": "connected"
+      },
+      "firstRunAt": "2026-03-14T08:20:00.000Z",
+      "stats": {
+        "totalSeconds": 512340,
+        "gamesPlayed": 2,
+        "best": {
+          "gameId": "ghosting-renewed",
+          "seconds": 401220,
+          "launcherId": "218"
+        }
+      },
+      "badges": [
+        "developer"
+      ],
+      "customBadges": [],
+      "nick": {
+        "style": "developer",
+        "css": null
+      },
+      "avatarFrame": null,
+      "details": {
+        "status": "Бегу Ghosting без сохранений",
+        "pronouns": "",
+        "country": "RU",
+        "discord": "",
+        "youtube": "",
+        "twitch": "",
+        "avatarUrl": "",
+        "hideSteamId": false,
+        "hideFromPlayers": false,
+        "hideGame": false,
+        "pinnedRun": null
+      },
+      "deletionAt": null,
+      "games": {
+        "ghosting-renewed": {
+          "totalPlaySeconds": 401220,
+          "launchCount": 57
+        },
+        "hl1-won": {
+          "totalPlaySeconds": 111120,
+          "launchCount": 23
+        }
+      },
+      "rating": {
+        "score": 14,
+        "likes": 15,
+        "dislikes": 1,
+        "dubious": false
+      },
+      "presence": {
+        "online": true,
+        "gameId": null,
+        "launcherId": null
+      }
+    },
+    "runner-sync": null,
+    "runner-speedrun-bests": {
+      "status": "ok",
+      "runs": []
+    },
+    "profile-get": {
+      "status": "signed-in",
+      "userCode": null,
+      "expiresAt": null,
+      "error": null,
+      "ban": null,
+      "mute": null,
+      "account": {
+        "signedIn": true,
+        "steamId64": "76561199155902676",
+        "steamId2": "STEAM_0:0:597818474",
+        "personaName": "Kanoyo",
+        "avatarDataUri": null,
+        "connection": "connected"
+      },
+      "firstRunAt": "2026-03-14T08:20:00.000Z",
+      "stats": {
+        "totalSeconds": 512340,
+        "gamesPlayed": 2,
+        "best": {
+          "gameId": "ghosting-renewed",
+          "seconds": 401220,
+          "launcherId": "218"
+        }
+      },
+      "badges": [
+        "developer"
+      ],
+      "customBadges": [],
+      "nick": {
+        "style": "developer",
+        "css": null
+      },
+      "avatarFrame": null,
+      "details": {
+        "status": "Бегу Ghosting без сохранений",
+        "pronouns": "",
+        "country": "RU",
+        "discord": "",
+        "youtube": "",
+        "twitch": "",
+        "avatarUrl": "",
+        "hideSteamId": false,
+        "hideFromPlayers": false,
+        "hideGame": false,
+        "pinnedRun": null
+      },
+      "deletionAt": null,
+      "games": {
+        "ghosting-renewed": {
+          "totalPlaySeconds": 401220,
+          "launchCount": 57
+        },
+        "hl1-won": {
+          "totalPlaySeconds": 111120,
+          "launchCount": 23
+        }
+      },
+      "rating": {
+        "score": 14,
+        "likes": 15,
+        "dislikes": 1,
+        "dubious": false
+      },
+      "presence": {
+        "online": true,
+        "gameId": null,
+        "launcherId": null
+      }
+    }
+  }
+}
