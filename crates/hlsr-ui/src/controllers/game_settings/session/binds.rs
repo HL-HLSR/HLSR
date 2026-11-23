@@ -769,12 +769,14 @@ impl Session {
 
     /// Вкладка «Скрипты» перестала быть видна (`watch active`).
     pub(super) fn scripts_left(self: &Rc<Self>) {
-        let playing = {
-            let mut state = self.state.borrow_mut();
-            let playing = state.scripts.playing;
-            let _ = state.scripts.deactivate();
-            playing
+        let (playing, capturing) = {
+            let state = self.state.borrow();
+            (state.scripts.playing, state.scripts.capturing.is_some())
         };
+        if playing || capturing {
+            let mut state = self.state.borrow_mut();
+            let _ = state.scripts.deactivate();
+        }
         if playing {
             self.emit(Event::Video(None));
         }
