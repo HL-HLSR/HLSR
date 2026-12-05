@@ -22,7 +22,7 @@
           "version": "1.8.37",
           "enabled": true,
           "executable": "LiveSplit.exe",
-          "archive": {"filename":"livesplit-1.8.37.7z","size":8127631,"sha256":"4af1637e3c3fa64e5ec03b047f3ca1943b82a9722dae0068aef07d44dc0d25b7","providers":[{"id":"hlsr-primary","type":"https-direct","status":"permanent","priority":10,"url":"https://hlsr.pro/downloads/tools/livesplit/1.8.37/livesplit-1.8.37.7z"}]}
+          "archive": {"filename":"livesplit-1.8.37-compat.7z","size":8284808,"sha256":"a74b971729da0f5430c42e8c2571e4c3162c79522d1d587461c226aa0f874610","providers":[{"id":"hlsr-primary","type":"https-direct","status":"permanent","priority":10,"url":"https://hlsr.pro/downloads/tools/livesplit/1.8.37/livesplit-1.8.37-compat.7z"}]}
         }
       ],
       ["LIVESPLIT",null],

@@ -676,7 +676,6 @@ fn native_registry() -> Map<String, Value> {
 
 /// Поставленный LiveSplit для Linux: вместо программы — скрипт, который пишет, как его запустили.
 fn installed_native(paths: &LibraryPaths, version: &str, record: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let dir = paths.tools.join("livesplit-linux");
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("LiveSplit");
@@ -690,7 +689,11 @@ fn installed_native(paths: &LibraryPaths, version: &str, record: &Path) -> PathB
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::write(
         dir.join("installed.json"),
         json!({
@@ -746,6 +749,8 @@ fn maps_launch(proton: bool) -> LaunchOptions {
     }
 }
 
+// Программа LiveSplit здесь — скрипт sh: запустить его можно только на Linux.
+#[cfg(unix)]
 #[tokio::test]
 async fn native_livesplit_starts_itself_with_the_livesplit_folder_for_settings() {
     let root = tempfile::tempdir().unwrap();

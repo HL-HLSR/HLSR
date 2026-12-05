@@ -1970,10 +1970,10 @@ impl LaunchService {
         }
         self.sync_native_linux_configs(install_path, &linux_root, base.game_directory);
         if let Err(error) =
-            hlsr_delivery::linux_runtime::sync_missing_saves(install_path, &linux_root)
+            hlsr_delivery::linux_runtime::link_shared_assets(install_path, &linux_root)
         {
             self.inner.logger.warn(&format!(
-                "[launch] не удалось синхронизировать сейвы в нативную сборку: {error}"
+                "[launch] не удалось синхронизировать общие файлы и сейвы в нативную сборку: {error}"
             ));
         }
         self.prepare_configs(game_id, &linux_root, base, settings.as_ref());
