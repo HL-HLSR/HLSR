@@ -89,7 +89,8 @@ fn reversing_a_tab_slide_preserves_both_positions(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert_eq!(positions.get(), before_reverse);
-    cx.executor().advance_clock(Duration::from_micros(4_167));
+    // Один кадр при пределе 60 к/с (a2f083b7), а не 240 Гц.
+    cx.executor().advance_clock(Duration::from_micros(16_667));
     frame(&window, cx);
     assert!(positions.get()[0] > before_reverse[0]);
     assert!(positions.get()[1] > before_reverse[1]);
@@ -1095,8 +1096,16 @@ fn swap_keeps_cached_views_cached_during_slide(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    assert_eq!(a.get(), a_start, "уходящий кэшированный вид не должен перерисовываться в свайпе");
-    assert_eq!(b.get(), b_start, "входящий кэшированный вид не должен перерисовываться в свайпе");
+    assert_eq!(
+        a.get(),
+        a_start,
+        "уходящий кэшированный вид не должен перерисовываться в свайпе"
+    );
+    assert_eq!(
+        b.get(),
+        b_start,
+        "входящий кэшированный вид не должен перерисовываться в свайпе"
+    );
 }
 
 #[test]

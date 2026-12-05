@@ -18,6 +18,10 @@ pub const LIVESPLIT: &str = "livesplit";
 pub const FFMPEG: &str = "ffmpeg";
 /// `BXTRS`.
 pub const BXTRS: &str = "bxt-rs";
+/// LiveSplit для Linux (github.com/kanoyo-git/LiveSplitLinux): на Linux программа LiveSplit — она, а
+/// папка `livesplit` (сплиты, раскладки, `settings.cfg`) остаётся той же, что у Windows-версии. Ставится
+/// вместе с LiveSplit, своей карточки нет.
+pub const LIVESPLIT_NATIVE: &str = "livesplit-linux";
 
 static FFMPEG_MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     parse_js_json(include_str!("../../../config/tools/ffmpeg.manifest.json"))
@@ -26,6 +30,12 @@ static FFMPEG_MANIFEST: LazyLock<Value> = LazyLock::new(|| {
 static BXTRS_MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     parse_js_json(include_str!("../../../config/tools/bxt-rs.manifest.json"))
         .expect("вшитый манифест bxt-rs — JSON")
+});
+static LIVESPLIT_NATIVE_MANIFEST: LazyLock<Value> = LazyLock::new(|| {
+    parse_js_json(include_str!(
+        "../../../config/tools/livesplit-linux.manifest.json"
+    ))
+    .expect("вшитый манифест LiveSplit для Linux — JSON")
 });
 
 /// `PRESENTATION`: оформление карточки инструмента — `{shortName, title, subtitle, description,
@@ -55,6 +65,10 @@ pub fn registry() -> Map<String, Value> {
     );
     registry.insert(FFMPEG.to_owned(), FFMPEG_MANIFEST.clone());
     registry.insert(BXTRS.to_owned(), BXTRS_MANIFEST.clone());
+    registry.insert(
+        LIVESPLIT_NATIVE.to_owned(),
+        LIVESPLIT_NATIVE_MANIFEST.clone(),
+    );
     registry
 }
 
@@ -68,6 +82,7 @@ pub fn dependency_of(tool_id: &str) -> Option<&'static Value> {
     match tool_id {
         FFMPEG => Some(&FFMPEG_MANIFEST),
         BXTRS => Some(&BXTRS_MANIFEST),
+        LIVESPLIT_NATIVE => Some(&LIVESPLIT_NATIVE_MANIFEST),
         _ => None,
     }
 }

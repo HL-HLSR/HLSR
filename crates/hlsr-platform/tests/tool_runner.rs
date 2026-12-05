@@ -155,6 +155,7 @@ fn linux_runner(
         process_running,
         watch_interval: Some(Duration::from_millis(5)),
         stop_timeout: Some(Duration::from_millis(300)),
+        grant_memory_access: Some(false),
     })
 }
 
@@ -172,6 +173,7 @@ fn request(tool_id: &str, root: &Path, game_id: Option<&str>) -> ToolLaunch {
             "LiveSplit.exe".to_owned(),
         )]),
         font_profile: Some("livesplit".to_owned()),
+        native: false,
     }
 }
 
@@ -658,4 +660,203 @@ fn window_variables_are_removed_from_the_tool_environment() {
     assert_eq!(envs["SLINT_SCALE_FACTOR"], None);
     assert_eq!(envs["WINIT_X11_SCALE_FACTOR"], None);
     assert_eq!(envs["HLSR_KEEP"].as_deref(), Some("1"));
+}
+
+// ---------------------------------------------------------------- LiveSplit для Linux
+
+/// Реестр с LiveSplit для Linux (`livesplit-linux`) рядом с LiveSplit.
+fn native_registry() -> Map<String, Value> {
+    let mut registry = livesplit_registry();
+    registry.insert(
+        "livesplit-linux".to_owned(),
+        json!({"version": "1.8.37-linux.3", "executable": "LiveSplit"}),
+    );
+    registry
+}
+
+/// Поставленный LiveSplit для Linux: вместо программы — скрипт, который пишет, как его запустили.
+fn installed_native(paths: &LibraryPaths, version: &str, record: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = paths.tools.join("livesplit-linux");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("LiveSplit");
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$PWD\" \"$LIVESPLIT_CONFIG_DIR\" \"$LIVESPLIT_NO_ELEVATE\" \"$*\" > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            record.display(),
+            record.display(),
+            record.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.join("installed.json"),
+        json!({
+            "toolId": "livesplit-linux", "version": version, "executable": "LiveSplit",
+            "installPath": dir.to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exe
+}
+
+/// Сплиты Ghosting по картам в папке LiveSplit (готовый набор `maps`).
+fn ghosting_maps_splits(tool: &Path) {
+    let maps = tool.join("splits").join("maps");
+    std::fs::create_dir_all(&maps).unwrap();
+    std::fs::write(maps.join("maps.lss"), "<Run />").unwrap();
+    std::fs::write(maps.join("maps.lsl"), "<Layout />").unwrap();
+}
+
+fn native_service(paths: LibraryPaths, runner: &ToolProcessRunner) -> ToolService {
+    let no_fixes: tool_service::LiveSplitFixesFn = Arc::new(|_: &Path, _: &Path| Ok(Vec::new()));
+    ToolService::new(
+        paths,
+        ToolOptions {
+            registry: Some(native_registry()),
+            platform: Some(Platform::Linux),
+            host_environment: Some([("DISPLAY".to_owned(), ":0".to_owned())].into()),
+            live_split_fixes: Some(no_fixes),
+            runner: Some(Arc::new(runner.clone())),
+            logger: Some(Arc::new(MemoryLogger::default())),
+            ..ToolOptions::default()
+        },
+    )
+}
+
+/// Без Proton и без окна пароля: запуск через Proton здесь отвечает ошибкой, так что успех — нативный.
+fn native_runner() -> ToolProcessRunner {
+    ToolProcessRunner::new(ToolRunnerOptions {
+        platform: Some(Platform::Linux),
+        logger: Some(Arc::new(MemoryLogger::default())),
+        grant_memory_access: Some(false),
+        ..ToolRunnerOptions::default()
+    })
+}
+
+fn maps_launch(proton: bool) -> LaunchOptions {
+    LaunchOptions {
+        game_id: Some("ghosting-renewed".to_owned()),
+        splits: Some("maps".to_owned()),
+        proton,
+        ..LaunchOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn native_livesplit_starts_itself_with_the_livesplit_folder_for_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, tool) = installed_livesplit(root.path());
+    ghosting_maps_splits(&tool);
+    let record = root.path().join("started.txt");
+    installed_native(&paths, "1.8.37-linux.3", &record);
+    let runner = native_runner();
+    let service = native_service(paths, &runner);
+
+    let started = service
+        .launch("livesplit", &maps_launch(false))
+        .await
+        .unwrap();
+    assert_eq!(started["status"], json!("started"));
+    let mut line = String::new();
+    for _ in 0..200 {
+        if let Ok(text) = std::fs::read_to_string(&record) {
+            line = text;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let tool_text = tool.to_string_lossy();
+    // Рабочая папка и папка настроек — папка LiveSplit; права выдаёт раннер, сам LiveSplit не просит;
+    // пути сплитов — Linux-пути относительно неё.
+    assert_eq!(
+        line.trim_end(),
+        format!("{tool_text}|{tool_text}|1|-s splits/maps/maps.lss -l splits/maps/maps.lsl")
+    );
+}
+
+#[tokio::test]
+async fn proton_choice_keeps_the_windows_livesplit() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, tool) = installed_livesplit(root.path());
+    ghosting_maps_splits(&tool);
+    let record = root.path().join("started.txt");
+    installed_native(&paths, "1.8.37-linux.3", &record);
+    let runner = native_runner();
+    let service = native_service(paths, &runner);
+
+    // Через Proton, а Proton здесь не настроен: та же ошибка, что и без LiveSplit для Linux.
+    let failure = service
+        .launch("livesplit", &maps_launch(true))
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(failure).1, "Proton не настроен");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!record.exists());
+}
+
+#[tokio::test]
+async fn without_livesplit_for_linux_the_launch_goes_through_proton() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, tool) = installed_livesplit(root.path());
+    ghosting_maps_splits(&tool);
+    let runner = native_runner();
+    let service = native_service(paths, &runner);
+
+    let failure = service
+        .launch("livesplit", &maps_launch(false))
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(failure).1, "Proton не настроен");
+}
+
+#[test]
+fn livesplit_offers_an_update_until_livesplit_for_linux_is_current() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, _tool) = installed_livesplit(root.path());
+    let record = root.path().join("started.txt");
+    let runner = native_runner();
+    let service = native_service(paths.clone(), &runner);
+    assert_eq!(service.status("livesplit")["updateAvailable"], json!(true));
+
+    installed_native(&paths, "1.8.37-linux.1", &record);
+    assert_eq!(service.status("livesplit")["updateAvailable"], json!(true));
+
+    installed_native(&paths, "1.8.37-linux.3", &record);
+    let status = service.status("livesplit");
+    assert_eq!(status["updateAvailable"], json!(false));
+    assert_eq!(status["state"], json!("ready"));
+    assert_eq!(status["version"], json!("1.0.0"));
+}
+
+#[test]
+fn removing_livesplit_removes_livesplit_for_linux_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, tool) = installed_livesplit(root.path());
+    let record = root.path().join("started.txt");
+    let native = installed_native(&paths, "1.8.37-linux.3", &record);
+    let runner = native_runner();
+    let service = native_service(paths, &runner);
+    assert_eq!(
+        service.remove("livesplit").unwrap()["status"],
+        json!("removed")
+    );
+    assert!(!tool.exists());
+    assert!(!native.parent().unwrap().exists());
+}
+
+#[test]
+fn ptrace_capability_is_read_from_vfs_cap_data() {
+    use hlsr_platform::tool_runner::permits_ptrace;
+    // `setcap cap_sys_ptrace=eip`: VFS_CAP_REVISION_2 | effective, permitted bit 19.
+    let mut eip = vec![0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x08, 0x00];
+    eip.extend([0u8; 12]);
+    assert!(permits_ptrace(&eip));
+    let mut other = vec![0x01, 0x00, 0x00, 0x02, 0x00, 0x04, 0x00, 0x00];
+    other.extend([0u8; 12]);
+    assert!(!permits_ptrace(&other));
+    assert!(!permits_ptrace(&[]));
 }

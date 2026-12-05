@@ -18,7 +18,7 @@
 //! New Engine на speedrun.com/hl2 (раздел Key bindings).
 //!
 //! В 0.4.7 каталог зависит от ОС (`process.platform`): под Linux (Wine) «save :»
-//! сейв не удаляет, там работает «save /». Здесь ОС передаётся явно.
+//! сейв не удаляет, там работает «save a/b». Здесь ОС передаётся явно.
 
 use crate::game_binds::{AliasMap, Overrides, alias_map, parse_cfg, reassigned_aliases};
 use crate::hl1_guide;
@@ -101,7 +101,7 @@ pub fn pre_steampipe_save_deletion() -> String {
 
 fn save_deletion_name(platform: Platform) -> &'static str {
     if platform == Platform::Linux {
-        "/"
+        "a/b"
     } else {
         ":"
     }

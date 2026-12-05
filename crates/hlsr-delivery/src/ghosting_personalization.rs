@@ -519,6 +519,10 @@ fn is_launcher_exec_line(line: &str) -> bool {
 /// файле игрока не трогается.
 pub const WINDOWS_SAVE_DELETION_BIND: &str = "bind h \"save :; reload\"";
 
+/// Прежний бинд удаления сейва под Linux: на нативном Linux `save /` создаёт скрытый файл
+/// `save/.sav` вместо ошибки записи и сейв не удаляет, поэтому тоже меняется на `save a/b`.
+pub const LEGACY_LINUX_SAVE_DELETION_BIND: &str = "bind h \"save /; reload\"";
+
 fn fix_save_deletion_bind(
     autoexec: &Path,
     text: &str,
@@ -532,7 +536,8 @@ fn fix_save_deletion_bind(
     let mut changed = false;
     for line in &mut lines {
         let cr = if line.ends_with('\r') { "\r" } else { "" };
-        if js::trim(line) != WINDOWS_SAVE_DELETION_BIND {
+        let trimmed = js::trim(line);
+        if trimmed != WINDOWS_SAVE_DELETION_BIND && trimmed != LEGACY_LINUX_SAVE_DELETION_BIND {
             continue;
         }
         let indent = &line[..line.find("bind").unwrap_or(0)];

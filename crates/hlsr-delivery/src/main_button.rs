@@ -161,7 +161,13 @@ pub fn resolve(input: &Input) -> Value {
         }
     }
 
-    if installed && delivery_state == Some("files-damaged") {
+    // Отступление от 0.4.7 (решение владельца 29.11.2026): повреждённые файлы игры не мешают
+    // играть — «Восстановить» стоит отдельной кнопкой рядом с меню. Главной кнопкой остаётся
+    // только сборка с неверными сведениями (`metadataIssue`): её запуск откажет сам.
+    if installed
+        && delivery_state == Some("files-damaged")
+        && jv::truthy(jv::prop(delivery, "metadataIssue"))
+    {
         // `x ? x.field : null`: поля нет — `undefined`, в JSON его нет.
         let field = |name: &str, field: &str| -> Option<Value> {
             match jv::prop(delivery, name).filter(|v| hlsr_core::js::truthy(v)) {

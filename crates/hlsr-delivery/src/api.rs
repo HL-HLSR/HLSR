@@ -826,14 +826,21 @@ impl DeliveryApi {
         json!({"status": "ok", "launcherId": key, "build": build_text, "gameId": game_id})
     }
 
-    /// `installedPathOf(gameId)`.
+    /// `installedPathOf(gameId)`: рабочий каталог пользовательских данных установленной игры
+    /// (на Linux для нативной сборки Ghosting — `<install>-linux`, если установлен).
     pub(crate) fn installed_path_of(&self, game_id: &str) -> Option<PathBuf> {
         let service = self.service()?;
         let installed = service.install_service().read_installed(game_id).ok()??;
         installed
             .get("installPath")
             .filter(|path| jv::truthy(Some(path)))
-            .map(|path| PathBuf::from(jv::template(Some(path))))
+            .map(|path| {
+                manifests::effective_game_root(
+                    game_id,
+                    &PathBuf::from(jv::template(Some(path))),
+                    PLATFORM,
+                )
+            })
     }
 
     /// `readInstalled(gameId)` службы.
@@ -1195,12 +1202,14 @@ impl DeliveryApi {
         .await
     }
 
-    /// `game-menu-open-screenshots`.
-    pub async fn game_menu_open_screenshots(&self, id: &Value) -> Value {
+    /// `game-menu-open-screenshots`: второй аргумент — выбранный эпизод Ghosting (`ep1`/`ep2`).
+    pub async fn game_menu_open_screenshots(&self, id: &Value, episode: &Value) -> Value {
         self.run(|_| async {
             let game_id = self.require_game_id(id)?;
             let actions = self.actions_or_fail()?;
-            actions.open_screenshots_folder(&json!(game_id)).await
+            actions
+                .open_screenshots_folder(&json!(game_id), episode.as_str())
+                .await
         })
         .await
     }
@@ -1646,7 +1655,9 @@ impl DeliveryApi {
             "game-delivery-cleanup" => self.game_delivery_cleanup(a.get(0)),
             "game-menu-state" => self.game_menu_state(a.get(0)),
             "game-menu-open-folder" => self.game_menu_open_folder(a.get(0)).await,
-            "game-menu-open-screenshots" => self.game_menu_open_screenshots(a.get(0)).await,
+            "game-menu-open-screenshots" => {
+                self.game_menu_open_screenshots(a.get(0), a.get(1)).await
+            }
             "game-menu-create-shortcut" => self.game_menu_create_shortcut(a.get(0)).await,
             "game-menu-check-updates" => self.game_menu_check_updates(a.get(0)).await,
             "game-menu-apply-update" => self.game_menu_apply_update(a.get(0)).await,

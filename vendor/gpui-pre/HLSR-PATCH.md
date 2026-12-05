@@ -55,6 +55,14 @@
     `Entity::cached` — вложенный `Entity::cached` (разделы `GameSettings` внутри `GameConfigsPanel`,
     вкладки `ProfileModal`, превью внутри `GamePersonalization`) переиспользует свой кэш, пока его
     `prepaint_range`/`paint_range` записаны ровно в предыдущем кадре (`draw_generation - 1`).
+  - `src/window.rs`: `PaintIndex::window_control_hitboxes_index` и повтор `window_control_hitboxes`
+    в `Window::reuse_paint` — закэшированный вид с `WindowControlArea::Drag` (`Topbar`) сохраняет
+    хитбокс зоны перетаскивания (`HTCAPTION` на Windows) на всех кадрах повтора без перерисовки
+    самой шапки; `Window::window_control_area_at` (`test`/`test-support`) — проверка хит-теста в тестах.
+  - `src/window.rs`: `Window::cover_bounds` возвращает пустую рамку при `bounds.is_empty()` —
+    иначе пересечение `ContentMask` прокрутки с вложенным `overflow_hidden` за её краем на дробной
+    координате (`floor`..`ceil`) раздувалось в полосу 1 dp и рисовало обрезанные примитивы (например,
+    прогресс-бар достижений) за границей окна прокрутки.
 
 ## Шаг кадров окна
 

@@ -396,6 +396,9 @@ struct State {
     /// `renderActive` и `beforeLaunch` («Демо»).
     render_active: Option<RenderActive>,
     before_launch: Option<BeforeLaunch>,
+    /// Запрошенное игрой переключение эпизода Ghosting (`None` = базовая HL2, `Some("ep1"|"ep2")`),
+    /// выполняется после завершения текущего процесса и возврата его config.cfg.
+    pending_episode_switch: Option<Option<String>>,
 }
 
 /// `renderActive(gameId)` («Демо», `AppManager`): рендер этой игры идёт — запуск отказывает
@@ -465,6 +468,7 @@ impl PlatformApi {
                     proton_failed: false,
                     render_active: None,
                     before_launch: None,
+                    pending_episode_switch: None,
                 }),
                 events: broadcast::channel(EVENT_CAPACITY).0,
                 background: Mutex::new(Vec::new()),
@@ -802,6 +806,83 @@ impl PlatformApi {
     /// `resolveGameId(id)` фасада доставки.
     pub(crate) fn resolve_game_id(&self, id: &Value) -> Option<String> {
         self.delivery()?.resolve_game_id(id)
+    }
+
+    /// Статус установленных эпизодов Ghosting (`(ep1_installed, ep2_installed)`).
+    pub fn ghosting_episodes_installed(&self) -> (bool, bool) {
+        let Some(session) = self.session() else {
+            return (false, false);
+        };
+        let Ok(installed) = session
+            .service
+            .installed_of(hlsr_delivery::episode_install::GAME_ID)
+        else {
+            return (false, false);
+        };
+        let Some(install_path) = installed.get("installPath").and_then(Value::as_str) else {
+            return (false, false);
+        };
+        let install_root = Path::new(install_path);
+        let primary = hlsr_delivery::episodes::status(Some(install_root));
+        let secondary = self
+            .is_linux()
+            .then(|| hlsr_delivery::manifests::native_linux_root(install_root))
+            .flatten()
+            .filter(|linux_root| linux_root != install_root)
+            .map(|linux_root| hlsr_delivery::episodes::status(Some(&linux_root)));
+        let is_installed = |id: &str| {
+            primary
+                .get(id)
+                .and_then(|v| v.get("installed"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || secondary.as_ref().is_some_and(|status| {
+                    status
+                        .get(id)
+                        .and_then(|v| v.get("installed"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
+        };
+        let ep1 = is_installed("ep1");
+        let ep2 = ep1 && is_installed("ep2");
+        (ep1, ep2)
+    }
+
+    /// Запрос игры на переключение эпизода Ghosting (`"hl2" | "ep1" | "ep2"`): проверяет
+    /// установленность и запоминает цель, чтобы запустить её сразу после выхода текущего процесса.
+    pub fn request_episode_switch(&self, target: &str) -> bool {
+        let (ep1, ep2) = self.ghosting_episodes_installed();
+        let next = match target {
+            "hl2" => {
+                // Базовая Ghosting должна быть установлена.
+                let installed = self
+                    .session()
+                    .and_then(|s| {
+                        s.service
+                            .installed_of(hlsr_delivery::episode_install::GAME_ID)
+                            .ok()
+                    })
+                    .and_then(|v| v.get("installPath").and_then(Value::as_str).map(|_| ()));
+                if installed.is_none() {
+                    return false;
+                }
+                None
+            }
+            "ep1" if ep1 => Some("ep1".to_owned()),
+            "ep2" if ep2 => Some("ep2".to_owned()),
+            _ => return false,
+        };
+        self.logger().info(&format!(
+            "[episodes] игра запросила переключение на {target}"
+        ));
+        self.state().pending_episode_switch = Some(next);
+        true
+    }
+
+    /// Забрать отложенное переключение эпизода (при завершении процесса Ghosting).
+    pub(crate) fn take_pending_episode_switch(&self) -> Option<Option<String>> {
+        self.state().pending_episode_switch.take()
     }
 
     // ------------------------------------------------------------ каналы по имени

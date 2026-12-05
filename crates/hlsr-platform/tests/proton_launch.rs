@@ -11,7 +11,7 @@
 mod proton_support;
 
 use hlsr_core::logger::MemoryLogger;
-use hlsr_delivery::errors::{Code, DeliveryError};
+use hlsr_delivery::errors::{Code, DeliveryError, RawError};
 use hlsr_delivery::ghosting_personalization;
 use hlsr_delivery::manifests::{LaunchConfig, launch_config_of};
 use hlsr_delivery::providers::BoxFuture;
@@ -26,7 +26,7 @@ use hlsr_platform::linux::proton_runner::{
     LaunchOptions, ProtonBuild, ProtonLaunch, ProtonLauncher, RunnerError, windows_path_of,
 };
 use hlsr_platform::livesplit_overlay::{self, LiveSplitOverlay, OverlayOptions};
-use hlsr_platform::spawn::{Child, ChildController, Env};
+use hlsr_platform::spawn::{Child, ChildController, Env, SpawnOptions, Spawner};
 use hlsr_platform::steam_locator::SteamInstall;
 use proton_support::{Root, Signals, write_file};
 use serde_json::{Value, json};
@@ -150,6 +150,57 @@ impl ProtonLauncher for FakeRunner {
 
     fn umu_path(&self) -> Option<String> {
         Some("/test/umu-run".to_owned())
+    }
+}
+
+#[derive(Clone)]
+struct NativeCall {
+    command: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    env: Env,
+}
+
+type OnNativeSpawn = Box<dyn Fn(&NativeCall) -> Result<(), RawError> + Send + Sync>;
+
+struct FakeNativeSpawner {
+    calls: Mutex<Vec<NativeCall>>,
+    on_spawn: OnNativeSpawn,
+}
+
+impl FakeNativeSpawner {
+    fn new(on_spawn: OnNativeSpawn) -> Arc<FakeNativeSpawner> {
+        Arc::new(FakeNativeSpawner {
+            calls: Mutex::default(),
+            on_spawn,
+        })
+    }
+
+    fn calls(&self) -> Vec<NativeCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Spawner for FakeNativeSpawner {
+    fn spawn(&self, command: &str, args: &[String], options: SpawnOptions) -> Child {
+        let call = NativeCall {
+            command: command.to_owned(),
+            args: args.to_vec(),
+            cwd: options.cwd,
+            env: options.env,
+        };
+        let count = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(call.clone());
+            calls.len()
+        };
+        if let Err(error) = (self.on_spawn)(&call) {
+            return Child::failed(error);
+        }
+        let (child, controller) =
+            Child::new(Some(700 + count as u32), Arc::new(Signals::default()));
+        controller.spawned();
+        child
     }
 }
 
@@ -370,7 +421,7 @@ fn source_install(root: &Path, game_id: &str) -> PathBuf {
 async fn livesplit_fonts_are_prepared_before_the_game_when_the_timer_starts_with_it() {
     let run = |settings: Option<Value>, fonts_fail: bool| async move {
         let root = Root::new("hlsr-timer-fonts-");
-        let install = source_install(&root.path, "ghosting-renewed");
+        let install = source_install(&root.path, "hl2-4260");
         let order: Arc<Mutex<Vec<String>>> = Arc::default();
         let runner = Arc::new(FakeRunner {
             launches: Mutex::default(),
@@ -401,14 +452,14 @@ async fn livesplit_fonts_are_prepared_before_the_game_when_the_timer_starts_with
             start_check: Some(Duration::from_millis(5)),
             ..LaunchServiceOptions::default()
         });
-        let result = service.launch("ghosting-renewed").await.unwrap();
+        let result = service.launch("hl2-4260").await.unwrap();
         assert_eq!(result["status"], "started");
         let order = order.lock().unwrap().clone();
         (order, warnings(&logger))
     };
     assert_eq!(
         run(Some(json!({"startTimer": true})), false).await.0,
-        ["fonts:ghosting-renewed", "launch"]
+        ["fonts:hl2-4260", "launch"]
     );
     assert_eq!(
         run(Some(json!({"startTimer": false})), false).await.0,
@@ -419,7 +470,7 @@ async fn livesplit_fonts_are_prepared_before_the_game_when_the_timer_starts_with
     let (order, warnings) = run(Some(json!({"startTimer": true})), true).await;
     assert_eq!(
         order,
-        ["fonts:ghosting-renewed", "launch"],
+        ["fonts:hl2-4260", "launch"],
         "сбой шрифтов игру не останавливает"
     );
     assert!(
@@ -472,9 +523,16 @@ async fn started_game_is_registered_and_watched_and_an_early_exit_fails_the_laun
             .args
             .starts_with(&["-steam".to_owned(), "-game".to_owned(), "hl2".to_owned()])
     );
-    assert!(
-        launch.options.steam_bridge.is_none(),
-        "сборки HL2 идут через umu"
+    let bridge = launch
+        .options
+        .steam_bridge
+        .as_ref()
+        .expect("сборки HL2 идут через мост к Steam");
+    assert_eq!(bridge.app_id, 220);
+    assert_eq!(bridge.steam_path, "/steam");
+    assert_eq!(
+        bridge.install_path.as_deref(),
+        Some(install.to_string_lossy().as_ref())
     );
     assert!(
         logger
@@ -708,12 +766,61 @@ fn ghosting_goes_through_the_steam_bridge_and_is_visible_under_its_app_id() {
         bridge.install_path.as_deref(),
         Some("/games/ghosting-renewed")
     );
-    assert!(
-        service
-            .steam_bridge_of("/games/hl2", config("hl2-4260"))
+    for game_id in ["hl2-4260", "hl2-2707", "hl2-5288"] {
+        let hl2 = service
+            .steam_bridge_of("/games/hl2", config(game_id))
             .unwrap()
-            .is_none(),
-        "сборки HL2 пока идут через umu"
+            .unwrap_or_else(|| panic!("{game_id} должен идти через мост к Steam"));
+        assert_eq!(hl2.app_id, 220, "{game_id}");
+        assert_eq!(hl2.steam_path, "/steam", "{game_id}");
+        assert_eq!(hl2.install_path.as_deref(), Some("/games/hl2"), "{game_id}");
+    }
+}
+
+#[tokio::test]
+async fn hl2_2707_enforces_steam_app_id_file_and_uses_steam_bridge() {
+    let root = Root::new("hlsr-hl2-2707-");
+    let install = source_install(&root.path, "hl2-2707");
+    // В архиве 2707 лежит steam_appid.txt от Lost Coast ("340 \r\n").
+    write_file(&install.join("steam_appid.txt"), "340 \r\n", None);
+    let runner = FakeRunner::new(Arc::default(), Box::new(|_| Ok(())));
+    let logger = Arc::new(MemoryLogger::default());
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(FakeDelivery {
+            install: Some(install.clone()),
+            registered: Mutex::default(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        runner: Some(runner.clone()),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        logger: Some(logger.clone()),
+        start_check: Some(Duration::ZERO),
+        ..LaunchServiceOptions::default()
+    });
+    let result = service.launch("hl2-2707").await.unwrap();
+    assert_eq!(result["status"], "started");
+    assert_eq!(
+        std::fs::read_to_string(install.join("steam_appid.txt")).unwrap(),
+        "220\n"
+    );
+    let launches = runner.launches();
+    assert_eq!(launches.len(), 1);
+    let bridge = launches[0]
+        .options
+        .steam_bridge
+        .as_ref()
+        .expect("hl2-2707 должен запускаться через мост к Steam");
+    assert_eq!(bridge.app_id, 220);
+    assert_eq!(bridge.steam_path, "/steam");
+    assert_eq!(
+        bridge.install_path.as_deref(),
+        Some(install.to_string_lossy().as_ref())
+    );
+    assert!(
+        logger
+            .take()
+            .iter()
+            .any(|(_, m)| m.contains("steam_appid.txt приведён к 220 (было \"340\")"))
     );
 }
 
@@ -788,7 +895,7 @@ async fn game_counts_as_closed_when_its_process_is_gone_even_if_livesplit_keeps_
 #[tokio::test]
 async fn case_twin_next_to_the_library_is_found_before_the_game_starts() {
     let root = Root::new("hlsr-case-");
-    let install = root.path.join("Games/HLSR/Games/ghosting-renewed");
+    let install = root.path.join("Games/HLSR/Games/hl2-4260");
     std::fs::create_dir_all(&install).unwrap();
     std::fs::create_dir_all(root.path.join("Games/hlsr")).unwrap();
     let runner = FakeRunner::new(
@@ -806,7 +913,7 @@ async fn case_twin_next_to_the_library_is_found_before_the_game_starts() {
         logger: Some(Arc::new(MemoryLogger::default())),
         ..LaunchServiceOptions::default()
     });
-    let error = service.launch("ghosting-renewed").await.unwrap_err();
+    let error = service.launch("hl2-4260").await.unwrap_err();
     assert_eq!(error.code, Code::LibraryPathCaseConflict);
     assert_eq!(
         error.details.as_ref().unwrap()["twin"],
@@ -833,6 +940,11 @@ fn availability_reports_missing_proton_and_umu() {
     assert_eq!(
         none.describe_availability("hl2-4260"),
         json!({"ok": false, "code": "PROTON_NOT_INSTALLED"})
+    );
+    assert_eq!(
+        none.describe_availability("ghosting-renewed"),
+        json!({"ok": true, "code": null}),
+        "нативная Linux-версия Ghosting не требует Proton и umu"
     );
 }
 
@@ -1465,9 +1577,9 @@ fn ghosting_rig() -> GhostingRig {
     std::fs::create_dir_all(&cfg).unwrap();
     let file = cfg.join(ghosting_personalization::PERSONALIZATION_FILE);
     write_file(
-        &install.join("hl2.exe"),
+        &install.join("hl2_linux"),
         "test executable; never spawned",
-        None,
+        Some(0o755),
     );
     write_file(
         &install.join("ghostingmod/gameinfo.txt"),
@@ -1495,19 +1607,12 @@ fn ghosting_rig() -> GhostingRig {
     });
     let spawn_events = events.clone();
     let spawn_file = file.clone();
-    let runner = FakeRunner::new(
-        Arc::default(),
-        Box::new(move |_| {
-            // Переход 0.4.9 уносит файл персонализации 0.4.7 в копию — тогда пусто.
-            let cfg = std::fs::read_to_string(&spawn_file).unwrap_or_default();
-            spawn_events.lock().unwrap().push(("spawn".to_owned(), cfg));
-            Err(RunnerError::Proton(
-                hlsr_platform::linux::prefix_command::ProtonError::new(
-                    "STOP_AFTER_PERSONALIZATION",
-                ),
-            ))
-        }),
-    );
+    let spawner = FakeNativeSpawner::new(Box::new(move |_| {
+        // Переход 0.4.9 уносит файл персонализации 0.4.7 в копию — тогда пусто.
+        let cfg = std::fs::read_to_string(&spawn_file).unwrap_or_default();
+        spawn_events.lock().unwrap().push(("spawn".to_owned(), cfg));
+        Err(RawError::new("STOP_AFTER_PERSONALIZATION"))
+    }));
     let logger = Arc::new(MemoryLogger::default());
     let service = LaunchService::new(LaunchServiceOptions {
         delivery: Some(Arc::new(FakeDelivery {
@@ -1515,7 +1620,7 @@ fn ghosting_rig() -> GhostingRig {
             registered: Mutex::default(),
         })),
         processes: Some(Arc::new(FakeProcesses::default())),
-        runner: Some(runner),
+        spawner: Some(spawner),
         settings_store: Some(store.clone()),
         steam_locator: Some(FakeSteam::new("/steam", true)),
         logger: Some(logger.clone()),
@@ -1561,7 +1666,7 @@ async fn ghosting_launch_does_not_write_settings_or_extras() {
 }
 
 /// Эпизоды Ghosting на Linux: без установки — `NOT_INSTALLED`, чужой эпизод —
-/// `LAUNCH_CONFIG_INVALID`, установленный эпизод запускает `hl2.exe` с `-game ep2` и
+/// `LAUNCH_CONFIG_INVALID`, установленный эпизод запускает нативный `hl2_linux` с `-game ep2` и
 /// синхронизирует `config.cfg`/`autoexec.cfg` из `ghostingmod/cfg`.
 #[tokio::test]
 async fn ghosting_episodes_launch_on_linux_and_validate_install() {
@@ -1593,8 +1698,6 @@ async fn ghosting_episodes_launch_on_linux_and_validate_install() {
         r#"{"version":"1.0.0"}"#,
     )
     .unwrap();
-    let seen_argv: Arc<Mutex<Vec<String>>> = Arc::default();
-    let seen_argv_cb = seen_argv.clone();
     let seen_episode: Arc<Mutex<Option<String>>> = Arc::default();
     let seen_episode_cb = seen_episode.clone();
 
@@ -1619,12 +1722,10 @@ async fn ghosting_episodes_launch_on_linux_and_validate_install() {
         }
     }
 
+    let spawner = FakeNativeSpawner::new(Box::new(|_| Ok(())));
     let runner = FakeRunner::new(
         Arc::default(),
-        Box::new(move |call| {
-            *seen_argv_cb.lock().unwrap() = call.args.clone();
-            Ok(())
-        }),
+        Box::new(|_| panic!("Proton не должен использоваться для Ghosting")),
     );
     let service = LaunchService::new(LaunchServiceOptions {
         delivery: Some(Arc::new(EpisodeDelivery {
@@ -1632,7 +1733,8 @@ async fn ghosting_episodes_launch_on_linux_and_validate_install() {
             episode: seen_episode_cb,
         })),
         processes: Some(Arc::new(FakeProcesses::default())),
-        runner: Some(runner),
+        runner: Some(runner.clone()),
+        spawner: Some(spawner.clone()),
         settings_store: Some(rig.store.clone()),
         steam_locator: Some(FakeSteam::new("/steam", true)),
         start_check: Some(Duration::ZERO),
@@ -1645,7 +1747,14 @@ async fn ghosting_episodes_launch_on_linux_and_validate_install() {
     assert_eq!(result["status"], "started");
     assert_eq!(result["process"]["episode"], "ep2");
     assert_eq!(seen_episode.lock().unwrap().as_deref(), Some("ep2"));
-    let argv = seen_argv.lock().unwrap().clone();
+    assert!(runner.launches().is_empty());
+    let calls = spawner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        PathBuf::from(&calls[0].command),
+        rig.install.join("hl2_linux")
+    );
+    let argv = &calls[0].args;
     let at = argv.iter().position(|arg| arg == "-game").expect("-game");
     assert_eq!(argv[at + 1], "ep2", "{argv:?}");
     assert!(!argv.iter().any(|arg| arg == "ghostingmod"), "{argv:?}");
@@ -1655,4 +1764,489 @@ async fn ghosting_episodes_launch_on_linux_and_validate_install() {
         hlsr_delivery::episodes::pending_sync(Some(rig.install.as_path())),
         ["ep2"]
     );
+}
+
+#[tokio::test]
+// Нативный запуск hl2_linux: пути сверяются строками с `/`, на Windows только проверка типов.
+#[cfg_attr(not(target_os = "linux"), ignore = "Linux: нативная сборка hl2_linux")]
+async fn ghosting_launches_natively_from_sibling_linux_dir_with_vulkan_and_direct_presence() {
+    let root = Root::new("hlsr-native-ghosting-");
+    let win_install = root.path.join("Games/HLSR/Games/ghosting-renewed");
+    let linux_install = root.path.join("Games/HLSR/Games/ghosting-renewed-linux");
+    // Папка-двойник по регистру рядом с библиотекой не должна мешать нативному Linux-запуску.
+    std::fs::create_dir_all(root.path.join("Games/hlsr")).unwrap();
+    write_file(&win_install.join("hl2.exe"), "MZ", None);
+    write_file(
+        &win_install.join("ghostingmod/cfg/autoexec.cfg"),
+        "// synced from hlsr\n",
+        None,
+    );
+    write_file(&linux_install.join("hl2_linux"), "#!/bin/sh\n", Some(0o755));
+    write_file(
+        &linux_install.join("ghostingmod/gameinfo.txt"),
+        "\"GameInfo\"\n{\nSteamAppId 243730\n}\n",
+        None,
+    );
+    write_file(
+        &linux_install.join("dxvk.conf"),
+        "d3d9.presentInterval = 0\n",
+        None,
+    );
+    std::fs::create_dir_all(linux_install.join("bin/locale")).unwrap();
+
+    let token = "c".repeat(64);
+    let presence_env: Env = [
+        (
+            "HLSR_PRESENCE_PIPE".to_owned(),
+            "\\\\.\\pipe\\hlsr-presence-0123456789abcdef".to_owned(),
+        ),
+        ("HLSR_PRESENCE_PORT".to_owned(), "41234".to_owned()),
+        ("HLSR_PRESENCE_TOKEN".to_owned(), token.clone()),
+    ]
+    .into_iter()
+    .collect();
+    let host_env: Env = [
+        ("APPDIR".to_owned(), "/tmp/.mount_hlsr".to_owned()),
+        (
+            "PATH".to_owned(),
+            "/tmp/.mount_hlsr/usr/bin:/usr/bin:/bin".to_owned(),
+        ),
+        (
+            "LD_PRELOAD".to_owned(),
+            "/tmp/.mount_hlsr/bad.so".to_owned(),
+        ),
+        (
+            "LD_LIBRARY_PATH".to_owned(),
+            "/tmp/.mount_hlsr/usr/lib:/custom/lib".to_owned(),
+        ),
+    ]
+    .into_iter()
+    .collect();
+
+    let registered: Arc<Mutex<Option<StartedProcess>>> = Arc::default();
+    struct NativeDelivery {
+        install: PathBuf,
+        registered: Arc<Mutex<Option<StartedProcess>>>,
+    }
+    impl LaunchDelivery for NativeDelivery {
+        fn is_busy(&self) -> bool {
+            false
+        }
+        fn installed_of(&self, _game_id: &str) -> Result<Value, DeliveryError> {
+            Ok(json!({"installPath": self.install.to_string_lossy()}))
+        }
+        fn register_started_process(
+            &self,
+            _game_id: &str,
+            info: StartedProcess,
+        ) -> Result<Value, DeliveryError> {
+            *self.registered.lock().unwrap() = Some(info);
+            Ok(json!({"state": "running"}))
+        }
+    }
+
+    let spawner = FakeNativeSpawner::new(Box::new(|_| Ok(())));
+    let logs_dir = root.path.join("logs");
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(NativeDelivery {
+            install: win_install.clone(),
+            registered: registered.clone(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        runner: None,
+        spawner: Some(spawner.clone()),
+        host_env: Some(host_env),
+        extra_env_provider: Some(Arc::new(move || Some(presence_env.clone()))),
+        settings_store: Some(Arc::new(FakeSettings {
+            settings: Mutex::new(json!({"launchArgs": "-novid", "vulkan": false})),
+            fail_save: AtomicBool::new(false),
+            events: Arc::default(),
+            file: None,
+        })),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        logs_dir: Some(logs_dir.clone()),
+        start_check: Some(Duration::ZERO),
+        ..LaunchServiceOptions::default()
+    });
+
+    let result = service
+        .launch("ghosting-renewed")
+        .await
+        .expect("native launch");
+    assert_eq!(result["status"], "started");
+
+    let calls = spawner.calls();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(
+        PathBuf::from(&call.command),
+        linux_install.join("hl2_linux")
+    );
+    assert_eq!(call.cwd.as_deref(), Some(linux_install.as_path()));
+    assert_eq!(
+        call.args,
+        ["-steam", "-game", "ghostingmod", "-insecure", "-novid"]
+    );
+    assert_eq!(call.env["LC_ALL"], "en_US.UTF-8");
+    assert_eq!(call.env["LANG"], "en_US.UTF-8");
+    assert_eq!(
+        call.env["LOCPATH"],
+        linux_install.join("bin/locale").to_string_lossy()
+    );
+    assert_eq!(call.env["SDL_VIDEODRIVER"], "x11");
+    assert_eq!(call.env["SteamAppId"], "243730");
+    assert_eq!(call.env["SteamGameId"], "243730");
+    assert_eq!(call.env["DXVK_WSI_DRIVER"], "SDL2");
+    assert_eq!(
+        call.env["DXVK_STATE_CACHE_PATH"],
+        linux_install.to_string_lossy()
+    );
+    assert_eq!(call.env["DXVK_LOG_PATH"], "none");
+    assert_eq!(
+        call.env["DXVK_CONFIG_FILE"],
+        linux_install.join("dxvk.conf").to_string_lossy()
+    );
+    assert_eq!(
+        call.env["LD_LIBRARY_PATH"],
+        format!(
+            "{}:{}:/custom/lib",
+            linux_install.join("bin").to_string_lossy(),
+            linux_install.join("bin/compat32").to_string_lossy()
+        )
+    );
+    assert!(!call.env.contains_key("APPDIR"));
+    assert!(!call.env.contains_key("LD_PRELOAD"));
+    assert_eq!(call.env["PATH"], "/usr/bin:/bin");
+    assert_eq!(call.env["HLSR_PRESENCE_PORT"], "41234");
+    assert_eq!(call.env["HLSR_PRESENCE_TOKEN"], token);
+    assert!(!call.env.contains_key("HLSR_PRESENCE_PIPE"));
+
+    assert_eq!(
+        std::fs::read_to_string(linux_install.join("ghostingmod/cfg/autoexec.cfg")).unwrap(),
+        "// synced from hlsr\n"
+    );
+    assert!(logs_dir.join("linux-ghosting-renewed.log").exists());
+
+    let reg = registered.lock().unwrap().take().expect("registered");
+    assert!(!reg.host_process);
+    assert_eq!(
+        reg.executable_path.as_deref(),
+        Some(linux_install.join("hl2_linux").to_string_lossy().as_ref())
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ghosting_native_linux_supports_opengl_flag_wrapper_and_env_overrides() {
+    let root = Root::new("hlsr-native-opengl-");
+    let install = root.path.join("ghosting-renewed");
+    write_file(&install.join("hl2_linux"), "#!/bin/sh\n", Some(0o755));
+    write_file(
+        &install.join("ghostingmod/gameinfo.txt"),
+        "\"GameInfo\"\n{\nSteamAppId 243730\n}\n",
+        None,
+    );
+    let wrapper = root.path.join("fake-mangohud");
+    write_file(&wrapper, "#!/bin/sh\n", Some(0o755));
+
+    let spawner = FakeNativeSpawner::new(Box::new(|_| Ok(())));
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(FakeDelivery {
+            install: Some(install.clone()),
+            registered: Mutex::default(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        spawner: Some(spawner.clone()),
+        host_env: Some(Env::new()),
+        settings_store: Some(Arc::new(FakeSettings {
+            settings: Mutex::new(json!({
+                "launchArgs": "-gl -console",
+                "protonOptions": format!("SDL_VIDEODRIVER=wayland {} --dlsym %command% -novid", wrapper.to_string_lossy()),
+            })),
+            fail_save: AtomicBool::new(false),
+            events: Arc::default(),
+            file: None,
+        })),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        start_check: Some(Duration::ZERO),
+        ..LaunchServiceOptions::default()
+    });
+
+    service
+        .launch("ghosting-renewed")
+        .await
+        .expect("opengl launch");
+    let calls = spawner.calls();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(PathBuf::from(&call.command), wrapper);
+    assert_eq!(
+        call.args,
+        [
+            "--dlsym".to_owned(),
+            install.join("hl2_linux").to_string_lossy().into_owned(),
+            "-steam".to_owned(),
+            "-game".to_owned(),
+            "ghostingmod".to_owned(),
+            "-insecure".to_owned(),
+            "-console".to_owned(),
+            "-novid".to_owned(),
+        ]
+    );
+    assert!(
+        call.env["LD_LIBRARY_PATH"].starts_with(&format!(
+            "{}:",
+            install.join("bin/opengl").to_string_lossy()
+        )),
+        "{}",
+        call.env["LD_LIBRARY_PATH"]
+    );
+    assert!(!call.env.contains_key("DXVK_WSI_DRIVER"));
+    assert_eq!(call.env["SDL_VIDEODRIVER"], "wayland");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ghosting_native_linux_prepares_overlay_dir_and_passes_env_when_enabled() {
+    let root = Root::new("hlsr-native-overlay-");
+    let install = root.path.join("ghosting-renewed");
+    write_file(&install.join("hl2_linux"), "#!/bin/sh\n", Some(0o755));
+    write_file(
+        &install.join("ghostingmod/gameinfo.txt"),
+        "\"GameInfo\"\n{\nSteamAppId 243730\n}\n",
+        None,
+    );
+
+    let overlay = Arc::new(LiveSplitOverlay::new(OverlayOptions {
+        base_dir: Some(root.path.join("data")),
+        resources_path: Some(root.path.join("missing-resources")),
+        platform: Some(hlsr_core::js::Platform::Linux),
+        ..OverlayOptions::default()
+    }));
+    let spawner = FakeNativeSpawner::new(Box::new(|_| Ok(())));
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(FakeDelivery {
+            install: Some(install.clone()),
+            registered: Mutex::default(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        spawner: Some(spawner.clone()),
+        host_env: Some(Env::new()),
+        live_split_overlay: Some(overlay),
+        settings_store: Some(Arc::new(FakeSettings {
+            settings: Mutex::new(json!({
+                "liveSplitOverlay": {"enabled": true, "x": 25, "y": 75}
+            })),
+            fail_save: AtomicBool::new(false),
+            events: Arc::default(),
+            file: None,
+        })),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        start_check: Some(Duration::ZERO),
+        ..LaunchServiceOptions::default()
+    });
+
+    service.launch("ghosting-renewed").await.expect("launch");
+    let calls = spawner.calls();
+    assert_eq!(calls.len(), 1);
+    let overlay_dir = PathBuf::from(&calls[0].env["HLSR_LIVESPLIT_OVERLAY_DIR"]);
+    assert_eq!(
+        overlay_dir,
+        root.path.join("data/livesplit-overlay/ghosting-renewed")
+    );
+    let ini = std::fs::read_to_string(overlay_dir.join("overlay.ini")).unwrap();
+    assert!(ini.contains("enabled=1\r\nx=25\r\ny=75\r\n"), "{ini:?}");
+    assert!(
+        !calls[0].env["HLSR_LIVESPLIT_NATIVE_FRAME"].is_empty(),
+        "должен быть передан путь к кадру LiveSplitLinux"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ghosting_native_linux_sibling_syncs_episodes_case_and_linux_binaries() {
+    let root = Root::new("hlsr-native-ep-sibling-");
+    let win_install = root.path.join("Games/ghosting-renewed");
+    let linux_install = root.path.join("Games/ghosting-renewed-linux");
+
+    write_file(&win_install.join("hl2.exe"), "MZ", None);
+    write_file(
+        &win_install.join("ghostingmod/cfg/autoexec.cfg"),
+        "// hlsr autoexec\n",
+        None,
+    );
+    write_file(
+        &win_install.join("ghostingmod/cfg/config.cfg"),
+        "bind \"w\" \"+forward\"\n",
+        None,
+    );
+    // Скачанные HLSR эпизоды лежат в win_install/{episodic,ep2} с Windows DLL и GameInfo.txt.
+    let sample_gameinfo = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tgame+game_write\t\thl2\r\n\t\t\tgame\t\t\t\t|all_source_engine_paths|hl2\r\n\t\t\tgame\t\t\t\t|all_source_engine_paths|hl2/hl2_sound_misc.vpk\r\n\t\t\tgame\t\t\t\t|all_source_engine_paths|hl2/hl2_misc.vpk\r\n\t\t}\r\n\t}\r\n}\r\n";
+    for (dir, vpk) in [("episodic", "ep1_pak_000.vpk"), ("ep2", "ep2_pak_000.vpk")] {
+        let ep = win_install.join(dir);
+        write_file(&ep.join("GameInfo.txt"), sample_gameinfo, None);
+        write_file(
+            &ep.join(hlsr_delivery::episodes::MARKER),
+            r#"{"version":"1.0.0"}"#,
+            None,
+        );
+        write_file(&ep.join(vpk), "VPK", None);
+        write_file(&ep.join("bin/client.dll"), "MZ", None);
+        write_file(&ep.join("cfg/chapter1.cfg"), "map ep_map\n", None);
+        write_file(&ep.join("Scenes/test.vcd"), "scene\n", None);
+        write_file(&ep.join("resource/sourcescheme.res"), "old\n", None);
+        write_file(&ep.join("resource/episodic_russian.txt"), "ru\n", None);
+    }
+
+    // Соседняя нативная Linux-сборка без папок episodic/ep2, но со stash-библиотеками и
+    // частичным VGUI-переопределением для ep2.
+    write_file(&linux_install.join("hl2_linux"), "#!/bin/sh\n", Some(0o755));
+    write_file(
+        &linux_install.join("ghostingmod/gameinfo.txt"),
+        "\"GameInfo\"\n{\nSteamAppId 243730\n}\n",
+        None,
+    );
+    write_file(
+        &linux_install.join("bin/episodic/client.so"),
+        "ELF-EP-CLIENT",
+        Some(0o755),
+    );
+    write_file(
+        &linux_install.join("bin/episodic/server.so"),
+        "ELF-EP-SERVER",
+        Some(0o755),
+    );
+    write_file(
+        &linux_install.join("bin/episodic/ghosting_verify.so"),
+        "ELF-EP-VERIFY",
+        Some(0o755),
+    );
+    write_file(
+        &linux_install.join("ghostingmod/bin/sourceoptimizetool.so"),
+        "ELF-SGT",
+        Some(0o755),
+    );
+    write_file(
+        &linux_install.join("ep2/resource/SourceScheme.res"),
+        "20th-anniversary-scheme\n",
+        None,
+    );
+
+    let registered: Arc<Mutex<Option<StartedProcess>>> = Arc::default();
+    struct NativeEpDelivery {
+        install: PathBuf,
+        registered: Arc<Mutex<Option<StartedProcess>>>,
+    }
+    impl LaunchDelivery for NativeEpDelivery {
+        fn is_busy(&self) -> bool {
+            false
+        }
+        fn installed_of(&self, _game_id: &str) -> Result<Value, DeliveryError> {
+            Ok(json!({"installPath": self.install.to_string_lossy()}))
+        }
+        fn register_started_process(
+            &self,
+            _game_id: &str,
+            info: StartedProcess,
+        ) -> Result<Value, DeliveryError> {
+            *self.registered.lock().unwrap() = Some(info);
+            Ok(json!({"state": "running"}))
+        }
+    }
+
+    let spawner = FakeNativeSpawner::new(Box::new(|_| Ok(())));
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(NativeEpDelivery {
+            install: win_install.clone(),
+            registered: registered.clone(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        spawner: Some(spawner.clone()),
+        host_env: Some(Env::new()),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        start_check: Some(Duration::ZERO),
+        ..LaunchServiceOptions::default()
+    });
+
+    let result = service
+        .launch_episode("ghosting-renewed", Some("ep2"))
+        .await
+        .expect("нативный запуск ep2 из соседней ghosting-renewed-linux");
+    assert_eq!(result["status"], "started");
+
+    let calls = spawner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        PathBuf::from(&calls[0].command),
+        linux_install.join("hl2_linux")
+    );
+    assert_eq!(calls[0].cwd.as_deref(), Some(linux_install.as_path()));
+    let at = calls[0]
+        .args
+        .iter()
+        .position(|arg| arg == "-game")
+        .expect("-game");
+    assert_eq!(calls[0].args[at + 1], "ep2");
+
+    // Оба каталога (зависимый episodic и сам ep2) подготовлены в linux_install.
+    for (dir, vpk) in [("episodic", "ep1_pak_000.vpk"), ("ep2", "ep2_pak_000.vpk")] {
+        let dst = linux_install.join(dir);
+        assert!(dst.join("gameinfo.txt").exists(), "{dir}/gameinfo.txt");
+        let gi = std::fs::read_to_string(dst.join("gameinfo.txt")).unwrap();
+        let vpk_pos = gi.find("hl2/hl2_misc.vpk").expect("hl2_misc.vpk");
+        let loose_pos = gi.find("game+game_write").expect("loose hl2");
+        assert!(
+            vpk_pos < loose_pos,
+            "loose hl2 должен идти после VPK для корректного sound.cache на Linux: {gi}"
+        );
+        assert!(
+            dst.join("scenes/test.vcd").exists(),
+            "{dir}/scenes/test.vcd"
+        );
+        assert!(dst.join(vpk).exists(), "{dir}/{vpk}");
+        assert!(
+            dst.join("cfg/chapter1.cfg").exists(),
+            "{dir}/cfg/chapter1.cfg"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("bin/client.so")).unwrap(),
+            "ELF-EP-CLIENT"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("bin/server.so")).unwrap(),
+            "ELF-EP-SERVER"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("bin/ghosting_verify.so")).unwrap(),
+            "ELF-EP-VERIFY"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("bin/sourceoptimizetool.so")).unwrap(),
+            "ELF-SGT"
+        );
+        assert!(
+            !dst.join("bin/client.dll").exists(),
+            "Windows DLL не должны попадать в Linux bin"
+        );
+    }
+
+    // Переопределение SourceScheme.res сохранилось и не сдублировалось sourcescheme.res,
+    // а недостающий episodic_russian.txt прилинковался рядом.
+    assert_eq!(
+        std::fs::read_to_string(linux_install.join("ep2/resource/SourceScheme.res")).unwrap(),
+        "20th-anniversary-scheme\n"
+    );
+    assert!(!linux_install.join("ep2/resource/sourcescheme.res").exists());
+    assert!(
+        linux_install
+            .join("ep2/resource/episodic_russian.txt")
+            .exists()
+    );
+
+    // Отметка синхронизации конфига лежит только в нативной папке, не трогая win_install.
+    assert_eq!(
+        hlsr_delivery::episodes::pending_sync(Some(linux_install.as_path())),
+        ["ep2"]
+    );
+    assert!(hlsr_delivery::episodes::pending_sync(Some(win_install.as_path())).is_empty());
 }

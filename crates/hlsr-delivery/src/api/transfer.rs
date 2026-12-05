@@ -207,11 +207,22 @@ impl DeliveryApi {
         let installed = game_id
             .as_deref()
             .and_then(|game_id| self.read_installed(game_id));
-        let install_path = installed
-            .as_ref()
-            .and_then(|installed| installed.get("installPath"))
-            .filter(|path| jv::truthy(Some(path)))
-            .map(|path| PathBuf::from(jv::template(Some(path))));
+        let install_path =
+            game_id
+                .as_deref()
+                .zip(installed.as_ref())
+                .and_then(|(game_id, installed)| {
+                    installed
+                        .get("installPath")
+                        .filter(|path| jv::truthy(Some(path)))
+                        .map(|path| {
+                            manifests::effective_game_root(
+                                game_id,
+                                &PathBuf::from(jv::template(Some(path))),
+                                super::PLATFORM,
+                            )
+                        })
+                });
         let (Some(game_id), Some(installed), Some(install_path)) =
             (game_id, installed, install_path)
         else {

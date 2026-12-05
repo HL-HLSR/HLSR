@@ -86,6 +86,7 @@ impl Render for SponsorsButton {
                     };
                     div()
                         .id(id)
+                        .occlude()
                         .role(Role::Button)
                         .button_text()
                         .aria_label(title.clone())

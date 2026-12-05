@@ -399,3 +399,137 @@ static int share_read(ShareView *view, Canvas *canvas, DWORD maxAgeMs) {
   }
   return 0;
 }
+
+/* ---- Кадр нативного Linux LiveSplitLinux в общей памяти (/dev/shm). ----
+ *
+ * Нативный порт LiveSplitLinux (Avalonia + SkiaSharp) пишет кадры BGRX в
+ * /dev/shm/hlsr-livesplit-frame-<uid> (под Wine виден через Z:\dev\shm\...).
+ * Формат HLS2: 64-байтовый заголовок с seqlock и UTC Unix-миллисекундами
+ * (одинаковые часы в Linux и Wine), за ним width*height*4 байт BGRX. */
+
+#define NATIVE_SHARE_MAGIC 0x32534C48u
+#define NATIVE_HEADER_BYTES 64
+
+typedef struct {
+  DWORD magic;
+  volatile LONG seq;
+  DWORD width, height;
+  volatile ULONGLONG writeMs;
+  volatile ULONGLONG readMs;
+  DWORD pid;
+  DWORD format;
+  ULONGLONG reserved[3];
+} NativeShareHeader;
+
+#if !defined(_MSC_VER) || defined(__clang__)
+_Static_assert(sizeof(NativeShareHeader) == NATIVE_HEADER_BYTES, "NativeShareHeader must be 64 bytes");
+#endif
+
+typedef struct {
+  HANDLE file;
+  HANDLE mapping;
+  NativeShareHeader *header;
+  SIZE_T size;
+} NativeShareView;
+
+/* UTC Unix-миллисекунды без 64-битного деления (i686 без CRT не имеет __udivdi3). */
+static ULONGLONG unix_ms_now(void) {
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  unsigned parts[4] = {
+    (ft.dwHighDateTime >> 16) & 0xFFFFu,
+    ft.dwHighDateTime & 0xFFFFu,
+    (ft.dwLowDateTime >> 16) & 0xFFFFu,
+    ft.dwLowDateTime & 0xFFFFu,
+  };
+  unsigned q[4];
+  unsigned rem = 0;
+  for (int i = 0; i < 4; i++) {
+    unsigned cur = (rem << 16) | parts[i];
+    q[i] = cur / 10000u;
+    rem = cur % 10000u;
+  }
+  ULONGLONG ms1601 = ((ULONGLONG)((q[0] << 16) | q[1]) << 32) | ((q[2] << 16) | q[3]);
+  const ULONGLONG epochDiff = 11644473600000ULL;
+  return ms1601 > epochDiff ? ms1601 - epochDiff : 0;
+}
+
+static void native_share_close(NativeShareView *view) {
+  if (view->header) UnmapViewOfFile(view->header);
+  if (view->mapping) CloseHandle(view->mapping);
+  if (view->file && view->file != INVALID_HANDLE_VALUE) CloseHandle(view->file);
+  view->header = 0;
+  view->mapping = 0;
+  view->file = 0;
+  view->size = 0;
+}
+
+static int native_share_open(NativeShareView *view, const WCHAR *path) {
+  if (view->header) return 1;
+  if (!path || !path[0]) return 0;
+  HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if (file == INVALID_HANDLE_VALUE) return 0;
+  DWORD high = 0;
+  DWORD low = GetFileSize(file, &high);
+  if (low == INVALID_FILE_SIZE || high != 0 || low < NATIVE_HEADER_BYTES + 16 * 16 * 4) {
+    CloseHandle(file);
+    return 0;
+  }
+  HANDLE mapping = CreateFileMappingW(file, 0, PAGE_READWRITE, 0, 0, 0);
+  if (!mapping) {
+    CloseHandle(file);
+    return 0;
+  }
+  NativeShareHeader *header = (NativeShareHeader *)MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+  if (!header) {
+    CloseHandle(mapping);
+    CloseHandle(file);
+    return 0;
+  }
+  view->file = file;
+  view->mapping = mapping;
+  view->header = header;
+  view->size = (SIZE_T)low;
+  return 1;
+}
+
+static int native_share_read(NativeShareView *view, const WCHAR *path, Canvas *canvas, DWORD maxAgeMs,
+                             DWORD nowTick, DWORD *lastOpenTry, DWORD *lastFrameTick) {
+  if (!view->header) {
+    if (*lastOpenTry && nowTick - *lastOpenTry < 500) return 0;
+    *lastOpenTry = nowTick;
+    if (!native_share_open(view, path)) return 0;
+    *lastFrameTick = nowTick;
+  }
+  NativeShareHeader *h = view->header;
+  if (h->magic != NATIVE_SHARE_MAGIC) {
+    if (nowTick - *lastFrameTick > 2000) native_share_close(view);
+    return 0;
+  }
+  ULONGLONG nowUnix = unix_ms_now();
+  h->readMs = nowUnix;
+  MemoryBarrier();
+  for (int attempt = 0; attempt < 4; attempt++) {
+    LONG before = h->seq;
+    MemoryBarrier();
+    if (before & 1) { Sleep(1); continue; }
+    int width = (int)h->width, height = (int)h->height;
+    DWORD pid = h->pid, format = h->format;
+    ULONGLONG writeMs = h->writeMs;
+    if (format != 0 || pid == 0 || width < 16 || height < 16 || width > MAX_SIDE || height > MAX_SIDE) break;
+    SIZE_T bytes = (SIZE_T)width * (SIZE_T)height * 4;
+    if (NATIVE_HEADER_BYTES + bytes > view->size) break;
+    if (writeMs == 0 || (nowUnix > writeMs && nowUnix - writeMs > (ULONGLONG)maxAgeMs)) break;
+    if (!canvas_ensure(canvas, width, height)) break;
+    CopyMemory(canvas->bits, (const BYTE *)h + NATIVE_HEADER_BYTES, bytes);
+    MemoryBarrier();
+    if (h->seq == before && h->magic == NATIVE_SHARE_MAGIC) {
+      *lastFrameTick = nowTick;
+      return 1;
+    }
+  }
+  if (nowTick - *lastFrameTick > 2000) native_share_close(view);
+  return 0;
+}

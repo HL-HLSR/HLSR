@@ -8,7 +8,10 @@
 //! без `/F` окно успевает спросить про сплиты). Linux: инструмент идёт через Proton в префиксе
 //! игры ([`PrefixLauncher`], его даёт `ProtonRunner`), закрывается сигналом группе процессов, а
 //! закрытый своим крестиком при живой сессии `umu` определяется по процессу Wine
-//! (`/proc/*/comm`).
+//! (`/proc/*/comm`). Нативная программа ([`ToolLaunch::native`]: LiveSplit для Linux) запускается
+//! напрямую, как на Windows; права на чтение памяти игр (`cap_sys_ptrace`, нужны автосплиттерам при
+//! `kernel.yama.ptrace_scope` ≥ 1) ей перед запуском выдаёт `pkexec setcap` — окно пароля рабочего
+//! стола, не чаще раза за сессию, если игрок отказал.
 //!
 //! Запущенный инструмент запоминается до выхода процесса: по этому интерфейс показывает «Закрыть»
 //! вместо «Запустить». О смене состояния (запуск, закрытие, выход) сообщается подписчикам
@@ -25,7 +28,7 @@ use hlsr_delivery::providers::BoxFuture;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -117,6 +120,9 @@ pub struct ToolRunnerOptions {
     pub watch_interval: Option<Duration>,
     /// Сколько ждать выхода после команды закрыть; по умолчанию 10 с.
     pub stop_timeout: Option<Duration>,
+    /// Выдавать ли нативной программе права на чтение памяти игр (`pkexec setcap`); по умолчанию да.
+    /// Самотесты выключают: окно пароля им не нужно.
+    pub grant_memory_access: Option<bool>,
 }
 
 /// Запущенный инструмент (`running.get(toolId)`).
@@ -142,6 +148,9 @@ struct Inner {
     next_token: AtomicU64,
     /// Кто-то из запущенных вышел или закрыт: будит `stop`.
     changed: Notify,
+    /// Игрок отказал в правах на чтение памяти (окно `pkexec`): в эту сессию не спрашивать снова.
+    ptrace_declined: AtomicBool,
+    grant_memory_access: bool,
     listeners: Mutex<(u64, Vec<(u64, StateListener)>)>,
 }
 
@@ -172,6 +181,8 @@ impl ToolProcessRunner {
                 running: Mutex::new(HashMap::new()),
                 next_token: AtomicU64::new(1),
                 changed: Notify::new(),
+                ptrace_declined: AtomicBool::new(false),
+                grant_memory_access: options.grant_memory_access.unwrap_or(true),
                 listeners: Mutex::new((0, Vec::new())),
             }),
         }
@@ -285,6 +296,9 @@ impl Inner {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         strip_ui_environment(&mut command);
+        if let Some(env) = &request.env {
+            command.envs(env.iter().map(|(key, value)| (key, value)));
+        }
         detach(&mut command);
 
         // Не запустился: у `ChildProcess` Node нет PID, а `error` приходит сразу следом.
@@ -308,6 +322,64 @@ impl Inner {
             request.args.join(" ")
         ));
         Ok(pid)
+    }
+
+    /// Права на чтение памяти игр нативной программе: `cap_sys_ptrace` на её файле, если Yama их
+    /// требует (`ptrace_scope` ≥ 1), а их нет. Окно пароля рабочего стола (`pkexec setcap`); отказ
+    /// не мешает запуску — автосплиттеры тогда не видят игру, LiveSplit об этом пишет сам.
+    #[cfg(unix)]
+    async fn grant_memory_access(&self, exe: &Path) {
+        let scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        if scope == 0 || has_ptrace_capability(exe) || self.ptrace_declined.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let find = |names: &[&str]| names.iter().map(PathBuf::from).find(|path| path.is_file());
+        let (Some(pkexec), Some(setcap)) = (
+            find(&["/usr/bin/pkexec", "/bin/pkexec"]),
+            find(&[
+                "/usr/bin/setcap",
+                "/usr/sbin/setcap",
+                "/sbin/setcap",
+                "/bin/setcap",
+            ]),
+        ) else {
+            self.logger.warn(&format!(
+                "[tools] нет pkexec или setcap: права на чтение памяти игр не выданы (sudo setcap cap_sys_ptrace=eip \"{}\")",
+                exe.display()
+            ));
+            return;
+        };
+        let mut command = tokio::process::Command::new(pkexec);
+        command
+            .arg(setcap)
+            .arg("cap_sys_ptrace=eip")
+            .arg(exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        strip_ui_environment(&mut command);
+        match command.status().await {
+            Ok(status) if status.success() && has_ptrace_capability(exe) => {
+                self.logger.info(&format!(
+                    "[tools] права на чтение памяти игр выданы: {}",
+                    exe.display()
+                ))
+            }
+            outcome => {
+                self.ptrace_declined.store(true, Ordering::Relaxed);
+                self.logger.warn(&format!(
+                    "[tools] права на чтение памяти игр не выданы ({}): автосплиттеры не увидят игру",
+                    match outcome {
+                        Ok(status) => format!("pkexec: {status}"),
+                        Err(error) => format!("pkexec: {error}"),
+                    }
+                ));
+            }
+        }
     }
 
     /// Linux: `protonRunner.launch` и слежение за процессом Wine.
@@ -487,6 +559,23 @@ impl Inner {
     }
 }
 
+/// Есть ли у файла `cap_sys_ptrace` в разрешённых возможностях (`security.capability`).
+#[cfg(unix)]
+fn has_ptrace_capability(exe: &Path) -> bool {
+    let mut buf = [0u8; 64];
+    rustix::fs::getxattr(exe, "security.capability", &mut buf[..])
+        .is_ok_and(|len| permits_ptrace(&buf[..len.min(buf.len())]))
+}
+
+/// `vfs_cap_data` (linux/capability.h): `magic_etc`, затем пары `permitted`/`inheritable` по 32 бита;
+/// `CAP_SYS_PTRACE` — бит 19 первого `permitted`.
+pub fn permits_ptrace(data: &[u8]) -> bool {
+    const CAP_SYS_PTRACE: u32 = 19;
+    data.get(4..8)
+        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .is_some_and(|permitted| permitted & (1 << CAP_SYS_PTRACE) != 0)
+}
+
 /// `detached: true`: отдельная группа процессов, переживает лаунчер; окно не прячется
 /// (`windowsHide: false`).
 fn detach(command: &mut tokio::process::Command) {
@@ -517,6 +606,12 @@ impl ToolRunner for ToolProcessRunner {
     ) -> BoxFuture<'a, Result<Option<u32>, Failure>> {
         Box::pin(async move {
             if self.inner.platform == Platform::Win32 {
+                self.inner.launch_direct(request)
+            } else if request.native {
+                #[cfg(unix)]
+                if self.inner.grant_memory_access {
+                    self.inner.grant_memory_access(&request.exe).await;
+                }
                 self.inner.launch_direct(request)
             } else {
                 self.inner.launch_proton(request).await

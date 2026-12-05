@@ -227,11 +227,17 @@ fn demo_contexts(delivery: &DeliveryApi) -> Vec<GameContext<'static>> {
         .filter_map(|game_id| {
             let config = local_config_of(game_id)?;
             let installed = service.install_service().read_installed(game_id).ok()??;
-            let install_path = installed
+            let raw_install_path = installed
                 .get("installPath")
                 .filter(|path| hlsr_core::js::truthy(path))
                 .map(|path| hlsr_core::js::to_template_string(Some(path)))?;
-            let has_demos = !demo_sources(config, Path::new(&install_path)).0.is_empty();
+            let effective = hlsr_delivery::manifests::effective_game_root(
+                game_id,
+                Path::new(&raw_install_path),
+                hlsr_core::js::Platform::CURRENT,
+            );
+            let install_path = effective.to_string_lossy().into_owned();
+            let has_demos = !demo_sources(config, &effective).0.is_empty();
             has_demos.then(|| GameContext {
                 game_id: game_id.to_owned(),
                 install_path,

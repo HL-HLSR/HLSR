@@ -231,6 +231,66 @@ fn sync_config_in_brings_player_files_and_leaves_stock_cfg_alone() {
     assert!(!bare.join("ep2").exists());
 }
 
+/// 24.11: в files.json Ghosting нет ghostingmod/cfg, список сборки пуст. Главы и skill HL2 в
+/// эпизод всё равно не идут, свои cfg эпизода (`stockCfg` маркера) не затираются, а главы HL2,
+/// скопированные прежним лаунчером, убираются.
+#[test]
+fn sync_config_in_keeps_hl2_chapters_out_with_an_empty_ghosting_list() {
+    let marker = json!({"version": "1.0.0", "stockCfg": ["chapter1.cfg", "skill_episodic.cfg"]});
+    let files: Vec<(String, String)> = [
+        ("episodic/gameinfo.txt", "gameinfo".to_owned()),
+        ("episodic/.hlsr-episode.json", marker.to_string()),
+        ("ghostingmod/cfg/config.cfg", "bind 9 tc_n".to_owned()),
+        ("ghostingmod/cfg/tc_n.cfg", "мой скрипт".to_owned()),
+        ("ghostingmod/cfg/skill_binds.cfg", "мои бинды".to_owned()),
+        (
+            "ghostingmod/cfg/chapter1.cfg",
+            "map d1_trainstation_01".to_owned(),
+        ),
+        (
+            "ghostingmod/cfg/chapter9a.cfg",
+            "map d2_prison_01".to_owned(),
+        ),
+        ("ghostingmod/cfg/skill.cfg", "skill hl2".to_owned()),
+        (
+            "ghostingmod/cfg/skill_episodic.cfg",
+            "skill ghosting".to_owned(),
+        ),
+        ("episodic/cfg/chapter1.cfg", "map ep1_citadel_00".to_owned()),
+        ("episodic/cfg/skill_episodic.cfg", "skill ep1".to_owned()),
+        ("episodic/cfg/chapter9a.cfg", "map d2_prison_01".to_owned()),
+        ("episodic/cfg/chapter10.cfg", "свой файл игрока".to_owned()),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), text))
+    .collect();
+    let (_temp, root) = library_owned(files);
+    let mut copied = episodes::sync_config_in(&root, "ep1", Some(&[]))
+        .unwrap()
+        .copied;
+    copied.sort();
+    assert_eq!(copied, ["config.cfg", "skill_binds.cfg", "tc_n.cfg"]);
+    assert_eq!(
+        read(&root, "episodic/cfg/chapter1.cfg").unwrap(),
+        "map ep1_citadel_00"
+    );
+    assert_eq!(
+        read(&root, "episodic/cfg/skill_episodic.cfg").unwrap(),
+        "skill ep1"
+    );
+    assert_eq!(read(&root, "episodic/cfg/skill.cfg"), None);
+    assert_eq!(
+        read(&root, "episodic/cfg/chapter9a.cfg"),
+        None,
+        "копия HL2 убрана"
+    );
+    assert_eq!(
+        read(&root, "episodic/cfg/chapter10.cfg").unwrap(),
+        "свой файл игрока",
+        "непохожий на HL2 файл не трогается"
+    );
+}
+
 #[test]
 fn sync_config_back_returns_config_only_when_the_game_rewrote_it() {
     let mut files: Vec<(String, String)> = installed_ep("ep2", json!("1.0.0")).into();
@@ -703,7 +763,8 @@ fn episode_button_replaces_only_play_of_an_installed_ghosting() {
     );
     let repair = main_button::resolve(&Input {
         delivery: Some(
-            &json!({ "installedVersion": "1.0.13", "state": "files-damaged", "integrity": { "damaged": 2 } }),
+            &json!({ "installedVersion": "1.0.13", "state": "files-damaged", "integrity": { "damaged": 2 },
+                     "metadataIssue": { "code": "BUILD_METADATA_MISMATCH" } }),
         ),
         ..Input::default()
     });
@@ -759,6 +820,19 @@ fn episode_button_replaces_only_play_of_an_installed_ghosting() {
     assert_eq!(
         episode_button(&update, Some(&installed), Some("ep1")),
         update
+    );
+
+    let outdated = ghosting(
+        json!({ "ep1": { "installed": true, "version": "1.0.0", "paused": false, "update": true } }),
+    );
+    assert_eq!(
+        episode_button(&ready(), Some(&outdated), Some("ep1")),
+        json!({ "state": "episode-update", "action": "install", "enabled": true, "spinner": false, "progress": false })
+    );
+    assert_eq!(
+        episode_button(&update, Some(&outdated), Some("ep1")),
+        update,
+        "обновление Ghosting важнее"
     );
 }
 
@@ -1149,7 +1223,7 @@ async fn episode_one_installs_into_the_ghosting_folder() {
     assert_eq!(status["operation"], Value::Null);
     assert_eq!(
         status["episodes"]["ep1"],
-        json!({ "installed": true, "version": "1.0.0", "size": archive.len(), "paused": false })
+        json!({ "installed": true, "version": "1.0.0", "size": archive.len(), "paused": false, "update": false })
     );
     assert!(!env.service.is_busy());
 }
@@ -1236,6 +1310,27 @@ async fn an_older_episode_version_is_refused_and_the_same_one_reinstalls() {
     assert_eq!(
         env.service.install_episode("ep1").await.unwrap()["version"],
         "1.0.1"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_episode_manifest_offers_an_update_until_it_is_installed() {
+    let env = Env::new(true, true).await;
+    for (relative, data) in installed_ep("episodic", json!("1.0.0")) {
+        write(&env.install_path, &relative, data);
+    }
+    env.publish("ep1", "1.0.1", &env.archive("ep1-next.7z", &EP1), None);
+    assert_eq!(env.service.episodes_status().await["ep1"]["update"], true);
+    assert_eq!(
+        env.service.status_of(GAME)["episodes"]["ep1"]["update"],
+        true,
+        "и событием статуса"
+    );
+    env.service.install_episode("ep1").await.unwrap();
+    assert_eq!(env.version_of("ep1"), "1.0.1");
+    assert_eq!(
+        env.service.status_of(GAME)["episodes"]["ep1"]["update"],
+        false
     );
 }
 
@@ -1332,7 +1427,7 @@ async fn episodes_status_reports_size_and_remembers_a_refusal() {
     let none = offline.service.episodes_status().await;
     assert_eq!(
         none["ep1"],
-        json!({ "installed": false, "version": null, "size": null, "paused": false, "available": false })
+        json!({ "installed": false, "version": null, "size": null, "paused": false, "update": false, "available": false })
     );
     assert_eq!(
         install_code(&offline, "ep1").await,
@@ -1345,7 +1440,7 @@ async fn episodes_status_reports_size_and_remembers_a_refusal() {
     let view = env.service.episodes_status().await;
     assert_eq!(
         view["ep1"],
-        json!({ "installed": false, "version": null, "size": archive.len(), "paused": false, "available": true })
+        json!({ "installed": false, "version": null, "size": archive.len(), "paused": false, "update": false, "available": true })
     );
     assert_eq!(view["ep2"]["available"], false);
     assert_eq!(

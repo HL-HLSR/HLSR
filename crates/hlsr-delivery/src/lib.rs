@@ -74,6 +74,7 @@ pub mod library_migration;
 pub mod library_path;
 pub mod library_recovery;
 pub mod links;
+pub mod linux_runtime;
 pub mod live_split_fixes;
 pub mod livesplit_overlay;
 pub mod livesplit_splits;

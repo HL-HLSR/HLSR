@@ -218,6 +218,7 @@ impl DeliveryApi {
             server_port: self.live_split_server_port(&game_id),
             game_id: Some(game_id),
             restart: jv::prop(options, "restart") == Some(&json!(true)),
+            proton: self.live_split_proton(),
         };
         match tools.launch(&tool_id, &launch).await {
             Ok(launched) => with_status("ok", launched),
@@ -263,6 +264,13 @@ impl DeliveryApi {
             }
             Err(failure) => tool_error(failure, Code::ToolRemoveFailed),
         }
+    }
+
+    /// Linux: LiveSplit через Proton вместо LiveSplit для Linux — откат из настроек (раздел «Proton»,
+    /// `liveSplitProton` в `launcher-prefs.json`).
+    pub fn live_split_proton(&self) -> bool {
+        self.user_data_path()
+            .is_some_and(|dir| hlsr_core::launcher_prefs::live_split_proton(dir))
     }
 
     pub fn live_split_choice(&self, game_id: &str) -> Option<String> {

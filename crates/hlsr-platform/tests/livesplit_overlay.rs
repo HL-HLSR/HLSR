@@ -926,3 +926,177 @@ fn selftest_overlay_is_off_in_games_livesplit_is_not_opened_for() {
     overlay.bind_to(None, &settings_of);
     assert!(line(&ini("hl2-4260"), "enabled=1"));
 }
+
+#[test]
+fn selftest_native_linux_livesplit_process_detection_ignores_wine_exe() {
+    use hlsr_platform::linux::livesplit_capture::is_native_livesplit_process;
+
+    assert!(is_native_livesplit_process(
+        Some("LiveSplit\n"),
+        Some(b"/home/user/LiveSplitLinux/LiveSplit\0-l\0layout.lsl\0"),
+        Some(Path::new("/home/user/LiveSplitLinux/LiveSplit")),
+    ));
+    assert!(is_native_livesplit_process(
+        Some("dotnet\n"),
+        Some(b"/home/user/.dotnet/dotnet\0/opt/livesplit/LiveSplit.dll\0"),
+        Some(Path::new("/home/user/.dotnet/dotnet")),
+    ));
+    assert!(is_native_livesplit_process(
+        Some("dotnet\n"),
+        Some(b"dotnet\0LiveSplit.Linux.UI.dll\0"),
+        None,
+    ));
+    // Wine / Proton LiveSplit.exe не должен путаться с нативным Linux-портом.
+    assert!(!is_native_livesplit_process(
+        Some("LiveSplit.exe\n"),
+        Some(b"Z:\\home\\user\\Games\\Tools\\livesplit\\LiveSplit.exe\0"),
+        Some(Path::new("/usr/bin/wine64-preloader")),
+    ));
+    assert!(!is_native_livesplit_process(
+        Some("wine64-preloade\n"),
+        Some(b"C:\\LiveSplit\\LiveSplit.exe\0"),
+        Some(Path::new("/proton/files/bin/wine64-preloader")),
+    ));
+    assert!(!is_native_livesplit_process(
+        Some("hl2_linux\n"),
+        Some(b"./hl2_linux\0-game\0ghostingmod\0"),
+        Some(Path::new("/games/hl2_linux")),
+    ));
+    assert!(!is_native_livesplit_process(
+        Some("dotnet\n"),
+        Some(b"dotnet\0OtherApp.dll\0"),
+        Some(Path::new("/usr/bin/dotnet")),
+    ));
+}
+
+#[test]
+fn selftest_native_linux_shm_capture_reads_frame_pokes_read_ms_and_handles_states() {
+    use hlsr_platform::linux::livesplit_capture::{
+        NATIVE_FRAME_MAGIC, NATIVE_HEADER_BYTES, NativeCaptureResult, capture_native_at,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = tempfile::tempdir().unwrap();
+    let proc_root = dir.path().join("proc");
+    std::fs::create_dir_all(&proc_root).unwrap();
+    let shm = dir.path().join("hlsr-livesplit-frame-test");
+
+    // Ни файла, ни процесса — not-running.
+    assert_eq!(
+        capture_native_at(&shm, &proc_root, Duration::from_millis(20)),
+        NativeCaptureResult::NotRunning
+    );
+
+    // Процесс нативного LiveSplit в /proc, но файла общей памяти нет (старая сборка) — no-window.
+    let pid_dir = proc_root.join("4242");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), "LiveSplit\n").unwrap();
+    std::fs::write(pid_dir.join("cmdline"), b"/opt/LiveSplit\0").unwrap();
+    assert_eq!(
+        capture_native_at(&shm, &proc_root, Duration::from_millis(20)),
+        NativeCaptureResult::NoWindow
+    );
+
+    let write_frame =
+        |path: &Path, seq: u32, w: u32, h: u32, write_ms: u64, pid: u32, fill: [u8; 4]| {
+            let mut buf = vec![0_u8; NATIVE_HEADER_BYTES + (w * h * 4) as usize];
+            buf[0..4].copy_from_slice(&NATIVE_FRAME_MAGIC.to_le_bytes());
+            buf[4..8].copy_from_slice(&seq.to_le_bytes());
+            buf[8..12].copy_from_slice(&w.to_le_bytes());
+            buf[12..16].copy_from_slice(&h.to_le_bytes());
+            buf[16..24].copy_from_slice(&write_ms.to_le_bytes());
+            buf[32..36].copy_from_slice(&pid.to_le_bytes());
+            for chunk in buf[NATIVE_HEADER_BYTES..].as_chunks_mut::<4>().0 {
+                *chunk = fill;
+            }
+            std::fs::write(path, buf).unwrap();
+        };
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+
+    // Свежий кадр от живого процесса (4242) — читается и обновляет read_ms (смещение 24).
+    write_frame(&shm, 4, 24, 18, now_ms, 4242, [0x11, 0x22, 0x33, 0xFF]);
+    let captured = capture_native_at(&shm, &proc_root, Duration::from_millis(50));
+    let NativeCaptureResult::Ok(snapshot) = captured else {
+        panic!("ожидался снимок, получено {captured:?}");
+    };
+    assert_eq!((snapshot.width, snapshot.height), (24, 18));
+    assert_eq!(snapshot.pixels.len(), 24 * 18 * 4);
+    assert_eq!(&snapshot.pixels[..4], &[0x11, 0x22, 0x33, 0xFF]);
+    let after = std::fs::read(&shm).unwrap();
+    let read_ms = u64::from_le_bytes(after[24..32].try_into().unwrap());
+    assert!(read_ms >= now_ms, "read_ms должен обновиться: {read_ms}");
+
+    // Мёртвый PID и без процессов в /proc — not-running.
+    std::fs::remove_dir_all(&pid_dir).unwrap();
+    assert_eq!(
+        capture_native_at(&shm, &proc_root, Duration::from_millis(20)),
+        NativeCaptureResult::NotRunning
+    );
+}
+
+#[test]
+fn selftest_prepare_native_writes_ini_without_windows_proxies_and_linux_writes_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = LiveSplitOverlay::new(OverlayOptions {
+        base_dir: Some(dir.path().to_path_buf()),
+        resources_path: Some(dir.path().join("no-resources")),
+        platform: Some(Platform::Linux),
+        ..OverlayOptions::default()
+    });
+    assert!(
+        overlay
+            .prepare_native("ghosting-renewed", &json!({}))
+            .unwrap()
+            .is_none()
+    );
+    let prepared_dir = overlay
+        .prepare_native(
+            "ghosting-renewed",
+            &json!({"liveSplitOverlay": {"enabled": true, "x": 15}}),
+        )
+        .unwrap()
+        .expect("нативный оверлей включён");
+    let ini = std::fs::read_to_string(prepared_dir.join(lso::CONFIG)).unwrap();
+    assert!(ini.contains("enabled=1\r\nx=15\r\n"), "{ini:?}");
+
+    // Выключили — overlay.ini обновился на enabled=0.
+    assert!(
+        overlay
+            .prepare_native(
+                "ghosting-renewed",
+                &json!({"liveSplitOverlay": {"enabled": false}}),
+            )
+            .unwrap()
+            .is_none()
+    );
+    let ini = std::fs::read_to_string(prepared_dir.join(lso::CONFIG)).unwrap();
+    assert!(ini.starts_with("enabled=0\r\n"), "{ini:?}");
+
+    // Протонный prepare на Linux также кладёт native-frame.path с путём Z:\...
+    #[cfg(unix)]
+    {
+        let world = World::new();
+        let service = world.overlay("data", Platform::Linux);
+        let install = world.install("hl2.exe");
+        let prepared = service
+            .prepare(
+                "hl2-4260",
+                &json!({"liveSplitOverlay": {"enabled": true}}),
+                Some(&source_target(&install)),
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let sidecar = std::fs::read_to_string(
+            prepared
+                .dir
+                .join(hlsr_platform::linux::livesplit_capture::NATIVE_FRAME_SIDECAR),
+        )
+        .unwrap();
+        assert!(sidecar.starts_with("Z:\\"), "{sidecar:?}");
+    }
+}

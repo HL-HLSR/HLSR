@@ -383,3 +383,49 @@ fn the_settings_tab_talks_to_main_like_0_4_9(cx: &mut TestAppContext) {
     settle(cx, 4);
     assert_eq!(calls(&fx, "runner-logout-all"), [json!([null])]);
 }
+
+/// Вложенный `overflow_hidden` за краем области прокрутки на дробной координате не должен
+/// раздувать пустую `ContentMask` в полосу 1 dp и вылезать за окно.
+#[gpui::test]
+fn nested_content_mask_outside_the_outer_one_paints_nothing(cx: &mut TestAppContext) {
+    use gpui::{ContentMask, Pixels, point, rgb};
+
+    // Дробная координата y = 160.3 за пределами внешней маски y = 0..100.
+    struct ClippedBar;
+    impl Render for ClippedBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let outer = gpui::Bounds::new(
+                point(Pixels::ZERO, Pixels::ZERO),
+                size(Pixels::from(200.), Pixels::from(100.)),
+            );
+            let bar = gpui::Bounds::new(
+                point(Pixels::from(10.), Pixels::from(160.3)),
+                size(Pixels::from(120.), Pixels::from(4.)),
+            );
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.with_content_mask(Some(ContentMask { bounds: outer }), |window| {
+                        window.with_content_mask(Some(ContentMask { bounds: bar }), |window| {
+                            window.paint_quad(gpui::fill(bar, rgb(0x22b8ff)));
+                        });
+                    });
+                },
+            )
+            .size_full()
+        }
+    }
+    let probe = cx.open_window(size(Pixels::from(200.), Pixels::from(220.)), |_, _| {
+        ClippedBar
+    });
+    cx.run_until_parked();
+    probe
+        .update(cx, |_, window, _| {
+            let quads = window.painted_quads();
+            assert!(
+                quads.is_empty(),
+                "квад с пустой пересечённой маской не должен рисоваться: {quads:?}"
+            );
+        })
+        .unwrap();
+}

@@ -7,6 +7,29 @@
   },
   "releases": [
     {
+      "version": "0.5.3",
+      "ru": [
+        "HL2 Ghosting: «Скачать» ставит только эпизод, выбранный в «Версии сборки». Раньше вслед за Episode One сразу начинал качаться Episode Two. Episode Two работает только вместе с Episode One: если Episode One ещё не скачан, он скачается первым",
+        "Windows: лаунчер снова запускается на ПК, где Windows не отдаёт список системных шрифтов (ошибка «Error creating DirectWriteTextSystem … 0x800700EA»). Если системные шрифты недоступны, лаунчер работает на своих",
+        "HL2 Ghosting, эпизоды: лаунчер больше не копирует главы HL2 в папку эпизода. Из-за этого в «Новой игре» Episode One и Episode Two были главы HL2, и запуск главы открывал первую карту HL2",
+        "HL2 Ghosting, эпизоды: когда выходит новая версия Episode One или Episode Two, на кнопке появляется «Обновить». Сохранения, раны, демки, скриншоты и папка custom остаются на месте. В новой версии эпизоды запускаются и без Episode One и Episode Two в библиотеке Steam: ошибки «No permissions to run 'ep2'» больше нет",
+        "LiveSplit для HL2 Ghosting: в папку Components ставится автосплиттер GhostingRenewed.asl. С ближайшим обновлением Ghosting он берёт время прямо из игры, так что LiveSplit и игровой таймер показывают одно и то же. Таймер в раскладках Ghosting теперь с миллисекундами",
+        "Игры: если «Проверить файлы» нашла повреждённые файлы, играть всё равно можно. «Восстановить» теперь отдельная кнопка слева от меню ≡, восстанавливать файлы не обязательно",
+        "Linux: LiveSplit теперь запускается нативной версией для Linux, без Proton. Её HLSR ставит рядом с LiveSplit при установке или по кнопке «Обновить». Сплиты, рекорды, хоткеи и настройки остаются те же. При первом запуске LiveSplit система попросит пароль: так автосплиттеры получают доступ к памяти игр. Если автосплиттер какой-то игры работает только в старом LiveSplit, включите «LiveSplit через Proton» в настройках, раздел «Proton»",
+        "LiveSplit: переустановка и обновление больше не стирают сплиты с рекордами, свои раскладки и настройки LiveSplit. «Удалить» тоже их оставляет, и следующая установка их подхватывает"
+      ],
+      "en": [
+        "HL2 Ghosting: Download now installs only the episode selected in Build version. Before, Episode Two started downloading right after Episode One. Episode Two needs Episode One, so if Episode One isn't installed yet, it downloads first",
+        "Windows: the launcher starts again on PCs where Windows can't provide the system font list (\"Error creating DirectWriteTextSystem … 0x800700EA\"). If system fonts are unavailable, the launcher uses its own",
+        "HL2 Ghosting, episodes: the launcher no longer copies the HL2 chapters into the episode folder. Because of that, New Game in Episode One and Episode Two listed HL2 chapters, and starting a chapter opened the first HL2 map",
+        "HL2 Ghosting, episodes: when a new version of Episode One or Episode Two comes out, the button shows Update. Saves, runs, demos, screenshots and the custom folder stay in place. The new version runs without Episode One and Episode Two in your Steam library, so the \"No permissions to run 'ep2'\" error is gone",
+        "LiveSplit for HL2 Ghosting: the GhostingRenewed.asl autosplitter is installed into the Components folder. With the next Ghosting update it reads the time straight from the game, so LiveSplit and the in-game timer show the same time. The timer in the Ghosting layouts now shows milliseconds",
+        "Games: if Verify files finds damaged files, you can still play. Repair is now a separate button left of the ≡ menu, and repairing files is optional",
+        "Linux: LiveSplit now runs as the native Linux version, without Proton. HLSR installs it next to LiveSplit, on install or with Update. Your splits, personal bests, hotkeys and settings stay the same. On the first LiveSplit launch the system asks for your password, so that auto splitters can read game memory. If a game's auto splitter only works in the old LiveSplit, turn on LiveSplit through Proton in Settings, Proton section",
+        "LiveSplit: reinstalling and updating no longer wipe your splits with records, your own layouts and LiveSplit settings. Remove keeps them too, and the next install picks them up"
+      ]
+    },
+    {
       "version": "0.5.2",
       "ru": [
         "Windows: исправлено искажение цветов (белый/бинарный экран на мониторах с ICC-профилем), вызванное ошибкой компиляции шейдера цветового профиля в сборке 0.5.1; добавлена проверка корректности ICC-кривых и матриц профиля"

@@ -91,6 +91,9 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    /// HLSR: точка текущего `WM_NCHITTEST` (логические px клиентской области), чтобы
+    /// `on_hit_test_window_control` проверял именно координаты из `lparam`, а не `GetCursorPos`.
+    pub hit_test_mouse_position: Cell<Option<Point<Pixels>>>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -193,6 +196,7 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            hit_test_mouse_position: Cell::new(None),
         })
     }
 
@@ -507,6 +511,15 @@ impl WindowsWindow {
                 dwstyle |= WS_POPUP | WS_CAPTION;
                 WS_EX_DLGMODALFRAME
             } else {
+                // HLSR: у безрамочного неизменяемого окна (`hide_title_bar && !is_resizable`)
+                // без `WS_POPUP` Windows принудительно добавляет `WS_CAPTION` и `WS_EX_WINDOWEDGE`:
+                // DWM рисует 2 px чёрную полосу сверху и прямоугольную тень с треугольниками по
+                // 4 скруглённым углам (`window_corner_mask`). С `WS_POPUP` неклиентской рамки нет
+                // (`WindowRect == ClientRect`), углы чистые на любом фоне, а панель задач, Alt+Tab,
+                // сворачивание и перетаскивание (`HTCAPTION`) сохраняются.
+                if hide_title_bar && !params.is_resizable {
+                    dwstyle |= WS_POPUP;
+                }
                 WS_EX_APPWINDOW
             };
 
@@ -692,6 +705,9 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
+        if let Some(point) = self.state.hit_test_mouse_position.get() {
+            return point;
+        }
         let scale_factor = self.scale_factor();
         let point = unsafe {
             let mut point: POINT = std::mem::zeroed();

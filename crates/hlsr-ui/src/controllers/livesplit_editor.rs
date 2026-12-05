@@ -277,6 +277,16 @@ impl LivesplitEditor {
             .is_some_and(|v| v == &Value::Bool(true))
     }
 
+    /// Ответ пришёл от Proton-префикса (`prefixGameId` задан): автообновление каждые 2 с
+    /// отключается, чтобы не плодить сессии `umu-run`; для нативного LiveSplitLinux и при
+    /// отсутствии запущенного LiveSplit автообновление работает мгновенно.
+    pub fn is_proton_capture(&self) -> bool {
+        self.result
+            .as_ref()
+            .and_then(|r| r.get("prefixGameId"))
+            .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+    }
+
     pub fn source_tone(&self) -> Tone {
         let status = self.status();
         if status == "ok" && !self.other_prefix() {

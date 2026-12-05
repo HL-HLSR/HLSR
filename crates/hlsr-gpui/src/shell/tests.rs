@@ -444,3 +444,68 @@ fn shell_root_talks_to_the_main_process_like_0_4_9(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_ne!(cx.update(|_, cx| Layers::radius(cx)), px(0.));
 }
+
+/// Зона перетаскивания шапки (`WindowControlArea::Drag` → `HTCAPTION` на Windows) сохраняется,
+/// когда шапка повторяется из кэша видов (`Entity::cached`) на чужих кадрах (параллакс фона),
+/// а интерактивные кнопки шапки и только они закрывают её собой.
+#[gpui::test]
+fn topbar_drag_area_survives_cached_foreign_frames(cx: &mut TestAppContext) {
+    let (root, cx) = shell(cx);
+    let (background, topbar_id) = root.read_with(cx, |root, _| {
+        (root.frame.background.clone(), root.frame.topbar.entity_id())
+    });
+
+    // Получаем границы целей после полного кадра.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let logo = bounds_of("topbar-logo").expect("topbar-logo");
+    let home_tab = bounds_of("topbar-tab-home").expect("topbar-tab-home");
+    let bell = bounds_of("notif-bell").expect("notif-bell");
+
+    // Чужой кадр (параллакс фона): шапка НЕ перерисовывается, а повторяется через `reuse_paint`.
+    let before = crate::live::renders(topbar_id);
+    background.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        crate::live::renders(topbar_id),
+        before,
+        "шапка должна взяться из кэша"
+    );
+
+    cx.update(|window, _| {
+        let lp = gpui::Pixels::from;
+        let drag_brand = gpui::point(logo.right() + lp(30.), logo.center().y);
+        let drag_top = gpui::point(home_tab.center().x, lp(4.));
+        let drag_right_gap = gpui::point(bell.right() + lp(6.), bell.center().y);
+        assert_eq!(
+            window.window_control_area_at(drag_brand),
+            Some(gpui::WindowControlArea::Drag),
+            "область HLSR BETA должна тащить окно после кэшированного кадра"
+        );
+        assert_eq!(
+            window.window_control_area_at(drag_top),
+            Some(gpui::WindowControlArea::Drag),
+            "верхняя полоса шапки должна тащить окно после кэшированного кадра"
+        );
+        assert_eq!(
+            window.window_control_area_at(drag_right_gap),
+            Some(gpui::WindowControlArea::Drag),
+            "промежуток справа от колокольчика должен тащить окно"
+        );
+        assert_eq!(
+            window.window_control_area_at(logo.center()),
+            None,
+            "логотип должен перекрывать перетаскивание"
+        );
+        assert_eq!(
+            window.window_control_area_at(home_tab.center()),
+            None,
+            "вкладка должна перекрывать перетаскивание"
+        );
+        assert_eq!(
+            window.window_control_area_at(bell.center()),
+            None,
+            "колокольчик должен перекрывать перетаскивание"
+        );
+    });
+}

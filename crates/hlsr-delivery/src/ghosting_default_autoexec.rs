@@ -101,7 +101,7 @@ const AFTER_SAVE_DELETION: &[&str] = &[
 ];
 
 /// Текст стандартного autoexec.cfg: строки через `\r\n` и `\r\n` в конце. Бинд удаления
-/// сейва зависит от ОС игры: под Linux (Proton) работает `save /`, под Windows — `save :`.
+/// сейва зависит от ОС игры: под Linux работает `save a/b`, под Windows — `save :`.
 pub fn default_autoexec(platform: Platform) -> String {
     let save_deletion = format!("bind h \"{}\"", ghosting_save_deletion(platform));
     let mut lines: Vec<&str> = BEFORE_SAVE_DELETION.to_vec();

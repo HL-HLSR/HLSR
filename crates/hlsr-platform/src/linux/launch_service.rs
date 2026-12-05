@@ -13,12 +13,16 @@ use crate::game_process_service::StartedProcess;
 use crate::linux::path_case::find_case_conflict;
 use crate::linux::presence_relay::{self, PresenceRelay, PresenceTarget};
 use crate::linux::proton_runner::{
-    LaunchOptions, ProtonLaunch, ProtonLauncher, SteamBridge, windows_path_of,
+    LaunchOptions, ProtonLaunch, ProtonLauncher, STRIPPED_ENV, SteamBridge,
+    allowed_cpu_list_without_zero, file_identity, windows_path_of,
 };
 use crate::livesplit_overlay::{
     LiveSplitOverlay, Prepared, Target, WaitOptions, merge_overrides, process_name_of,
 };
-use crate::spawn::{Child, ChildExit, Env};
+use crate::spawn::{
+    Child, ChildExit, Env, PATH_DELIMITER, SpawnOptions, Spawner, Stdio, SystemSpawner,
+    executable_in_path, is_executable, process_env,
+};
 use crate::steam_fs::RealFs;
 use crate::steam_locator::SteamInstall;
 use hlsr_core::js::path::NodePath;
@@ -26,13 +30,13 @@ use hlsr_core::js::{self, Platform};
 use hlsr_delivery::build_metadata_trust::{self, State, VerifyAgainstSnapshot};
 use hlsr_delivery::cfg_search::{CfgSearch, SteamLanguage};
 use hlsr_delivery::errors::{Code, DeliveryError, Failure, to_delivery_error};
-use hlsr_delivery::manifests::{LaunchConfig, launch_config_of};
+use hlsr_delivery::manifests::{self, LaunchConfig, launch_config_of};
 use hlsr_delivery::paths::assert_inside;
 use hlsr_delivery::ports::{Logger, SystemRegistry, TracingLogger};
 use hlsr_delivery::providers::BoxFuture;
 use hlsr_delivery::{episode_install, episodes, game_language, launch_args};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -180,6 +184,10 @@ pub struct LaunchServiceOptions {
     pub start_check: Option<Duration>,
     /// Часы (`startedAt`).
     pub now: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
+    /// Запуск нативных Linux-процессов (`hl2_linux`, без Proton); по умолчанию — [`SystemSpawner`].
+    pub spawner: Option<Arc<dyn Spawner>>,
+    /// Окружение хоста для нативного запуска; по умолчанию — [`process_env`].
+    pub host_env: Option<Env>,
 }
 
 /// Итог `launch(gameId)`: `{status: "started" | "already-running", process, dependencies?,
@@ -192,6 +200,25 @@ pub struct Started {
     pub executable_path: PathBuf,
     pub dependencies: Option<Value>,
     pub packs: Option<Value>,
+}
+
+/// Что запущено нативно на Linux (`hl2_linux`, без Proton).
+struct NativeLinuxStarted {
+    child: Child,
+    executable_path: PathBuf,
+    root: PathBuf,
+    renderer: &'static str,
+}
+
+/// Единый итог старта до проверки раннего выхода и регистрации процесса.
+struct LaunchedProcess {
+    child: Child,
+    executable_path: PathBuf,
+    dependencies: Option<Value>,
+    packs: Option<Value>,
+    host_process: bool,
+    early_exit_subject: &'static str,
+    summary: String,
 }
 
 /// План запуска GoldSrc (`goldSrcLaunch`).
@@ -234,6 +261,8 @@ struct Inner {
     presence_settle: Duration,
     start_check: Duration,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    spawner: Arc<dyn Spawner>,
+    host_env: Option<Env>,
     path: NodePath,
     launching: Mutex<HashSet<String>>,
     rinput_start: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -329,6 +358,8 @@ impl LaunchService {
                 presence_settle: options.presence_settle.unwrap_or(ms(5000)),
                 start_check: options.start_check.unwrap_or(ms(1500)),
                 now: options.now.unwrap_or_else(|| Arc::new(SystemTime::now)),
+                spawner: options.spawner.unwrap_or_else(|| Arc::new(SystemSpawner)),
+                host_env: options.host_env,
                 path: NodePath::native(),
                 launching: Mutex::new(HashSet::new()),
                 rinput_start: Mutex::new(None),
@@ -606,10 +637,18 @@ impl LaunchService {
                 .get("installPath")
                 .map(js::to_string)
                 .unwrap_or_default();
-            if !episodes::status(Some(Path::new(&install_path)))[episode]["installed"]
+            let install_root = Path::new(&install_path);
+            let is_installed = episodes::status(Some(install_root))[episode]["installed"]
                 .as_bool()
                 .unwrap_or(false)
-            {
+                || (manifests::is_native_linux_game(game_id)
+                    && manifests::native_linux_root(install_root).is_some_and(|linux_root| {
+                        linux_root != install_root
+                            && episodes::status(Some(&linux_root))[episode]["installed"]
+                                .as_bool()
+                                .unwrap_or(false)
+                    }));
+            if !is_installed {
                 return Err(DeliveryError::new(
                     Code::NotInstalled,
                     format!("Эпизод {episode} не установлен"),
@@ -638,6 +677,7 @@ impl LaunchService {
         config: &LaunchConfig,
         episode: Option<&str>,
     ) -> Result<LaunchResult, Failure> {
+        let native_linux = manifests::is_native_linux_game(game_id);
         // Все сборки идут с -steam: без клиента Steam игра падает на старте.
         let steam = self.steam()?;
         let install = steam.locate_steam()?;
@@ -647,11 +687,18 @@ impl LaunchService {
             .get("installPath")
             .map(js::to_string)
             .unwrap_or_default();
+        let install_root = Path::new(&install_path);
         // config.cfg эпизода, не вернувшийся после краха игры или лаунчера, — в Ghosting до запуска.
         if game_id == episode_install::GAME_ID {
-            episodes::return_pending(Path::new(&install_path), self.inner.logger.as_ref(), None);
+            episodes::return_pending(install_root, self.inner.logger.as_ref(), None);
+            if native_linux
+                && let Some(linux_root) = manifests::native_linux_root(install_root)
+                && linux_root != install_root
+            {
+                episodes::return_pending(&linux_root, self.inner.logger.as_ref(), None);
+            }
         }
-        if let Some(conflict) = find_case_conflict(&install_path, &RealFs) {
+        if !native_linux && let Some(conflict) = find_case_conflict(&install_path, &RealFs) {
             return Err(DeliveryError::new(
                 Code::LibraryPathCaseConflict,
                 format!(
@@ -668,37 +715,97 @@ impl LaunchService {
             .settings_store
             .as_ref()
             .map(|store| store.get(game_id));
-        self.prepare_timer_fonts(game_id, settings.as_ref()).await;
-        let started = if is_goldsrc(base) {
-            self.start_goldsrc(game_id, Path::new(&install_path), base, settings.as_ref())
-                .await?
+        if !native_linux
+            || self
+                .inner
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner.selected().is_some())
+        {
+            self.prepare_timer_fonts(game_id, settings.as_ref()).await;
+        }
+        let launched = if is_goldsrc(base) {
+            let started = self
+                .start_goldsrc(game_id, install_root, base, settings.as_ref())
+                .await?;
+            LaunchedProcess {
+                child: started.launch.child,
+                executable_path: started.executable_path,
+                dependencies: started.dependencies,
+                packs: started.packs,
+                host_process: true,
+                early_exit_subject: "Proton",
+                summary: format!(
+                    "Proton {}, префикс {}",
+                    started.launch.proton.name, started.launch.prefix
+                ),
+            }
+        } else if native_linux {
+            let started = self
+                .start_native_linux_source(
+                    game_id,
+                    install_root,
+                    base,
+                    config,
+                    episode,
+                    &installed,
+                    settings,
+                )
+                .await?;
+            LaunchedProcess {
+                child: started.child,
+                executable_path: started.executable_path,
+                dependencies: None,
+                packs: None,
+                host_process: false,
+                early_exit_subject: "Игра",
+                summary: format!(
+                    "нативный Linux ({}), {}",
+                    started.renderer,
+                    started.root.to_string_lossy()
+                ),
+            }
         } else {
-            self.start_source_episode(
-                game_id,
-                Path::new(&install_path),
-                base,
-                config,
-                episode,
-                &installed,
-                settings,
-            )
-            .await?
+            let started = self
+                .start_source_episode(
+                    game_id,
+                    install_root,
+                    base,
+                    config,
+                    episode,
+                    &installed,
+                    settings,
+                )
+                .await?;
+            LaunchedProcess {
+                child: started.launch.child,
+                executable_path: started.executable_path,
+                dependencies: started.dependencies,
+                packs: started.packs,
+                host_process: true,
+                early_exit_subject: "Proton",
+                summary: format!(
+                    "Proton {}, префикс {}",
+                    started.launch.proton.name, started.launch.prefix
+                ),
+            }
         };
-        let child = started.launch.child.clone();
+        let child = launched.child.clone();
         tokio::time::sleep(self.inner.start_check).await;
+        let subject = launched.early_exit_subject;
         let early = match child.exit_state() {
             Some(ChildExit::Error(error)) => Some(error.message),
             Some(ChildExit::Exit {
                 code: Some(code), ..
             }) => Some(format!(
-                "Proton завершился сразу после запуска (код {code})"
+                "{subject} завершился сразу после запуска (код {code})"
             )),
             _ => None,
         };
         let pid = child.pid();
         if let Some(message) = early.or_else(|| {
             pid.is_none()
-                .then(|| "Proton завершился сразу после запуска (код null)".to_owned())
+                .then(|| format!("{subject} завершился сразу после запуска (код null)"))
         }) {
             return Err(DeliveryError::new(Code::LaunchFailed, message).into());
         }
@@ -706,30 +813,31 @@ impl LaunchService {
             game_id,
             StartedProcess {
                 pid: pid.map(i64::from),
-                executable_path: Some(started.executable_path.to_string_lossy().into_owned()),
-                host_process: true,
+                executable_path: Some(launched.executable_path.to_string_lossy().into_owned()),
+                host_process: launched.host_process,
                 started_at: Some(js::iso_string((self.inner.now)())),
                 child: child.handle(),
                 episode: episode.map(str::to_owned),
                 ..StartedProcess::default()
             },
         )?;
-        self.watch_game_process(game_id, config, child);
+        if launched.host_process {
+            self.watch_game_process(game_id, config, child);
+        }
         self.inner.logger.info(&format!(
-            "[launch] {game_id}{}: Proton {}, префикс {}",
+            "[launch] {game_id}{}: {}",
             episode
                 .map(|episode| format!(" (эпизод {episode})"))
                 .unwrap_or_default(),
-            started.launch.proton.name,
-            started.launch.prefix
+            launched.summary
         ));
         let mut result = Map::new();
         result.insert("status".to_owned(), json!("started"));
         result.insert("process".to_owned(), state);
-        if let Some(dependencies) = started.dependencies.filter(js::truthy) {
+        if let Some(dependencies) = launched.dependencies.filter(js::truthy) {
             result.insert("dependencies".to_owned(), dependencies);
         }
-        if let Some(packs) = started.packs.filter(js::truthy) {
+        if let Some(packs) = launched.packs.filter(js::truthy) {
             result.insert("packs".to_owned(), packs);
         }
         Ok(Value::Object(result))
@@ -802,12 +910,17 @@ impl LaunchService {
         }
     }
 
-    /// `gameLogFile(gameId)`: вывод umu и Proton последнего запуска (уходит в ZIP диагностики).
+    /// `gameLogFile(gameId)`: вывод последнего запуска (уходит в ZIP диагностики).
     pub fn game_log_file(&self, game_id: &str) -> Option<PathBuf> {
+        let prefix = if manifests::is_native_linux_game(game_id) {
+            "linux"
+        } else {
+            "proton"
+        };
         self.inner
             .logs_dir
             .as_ref()
-            .map(|dir| dir.join(format!("proton-{game_id}.log")))
+            .map(|dir| dir.join(format!("{prefix}-{game_id}.log")))
     }
 
     /// `startGoldSrc(gameId, installed, config, settings)`.
@@ -1212,6 +1325,797 @@ impl LaunchService {
         }
     }
 
+    /// `nativeFilesFor(linuxRoot, config)`: нативный `hl2_linux` и `gameinfo.txt` на месте.
+    pub fn native_files_for(
+        &self,
+        linux_root: &Path,
+        config: &LaunchConfig,
+    ) -> Result<(PathBuf, PathBuf), DeliveryError> {
+        let root_str = linux_root.to_string_lossy();
+        let executable = assert_inside(
+            linux_root,
+            Path::new(
+                &self
+                    .inner
+                    .path
+                    .join(&[&root_str, manifests::GHOSTING_LINUX_EXECUTABLE]),
+            ),
+            None,
+        )?;
+        let game_directory = assert_inside(
+            linux_root,
+            Path::new(&self.inner.path.join(&[&root_str, config.game_directory])),
+            None,
+        )?;
+        if !executable.exists() {
+            return Err(DeliveryError::new(
+                Code::GameExecutableMissing,
+                format!("Игра не найдена: {}", manifests::GHOSTING_LINUX_EXECUTABLE),
+            ));
+        }
+        if !episodes::has_gameinfo(&game_directory) {
+            return Err(DeliveryError::new(
+                Code::GameDirectoryMissing,
+                format!("Не найден gameinfo.txt в {}", config.game_directory),
+            ));
+        }
+        Ok((executable, game_directory))
+    }
+
+    /// Синхронизирует `autoexec.cfg` (если в основной папке он новее) и первый `config.cfg` из
+    /// папки установки HLSR в соседнюю `<install>-linux`, если они не связаны симлинком.
+    fn sync_native_linux_configs(
+        &self,
+        install_path: &Path,
+        linux_root: &Path,
+        game_directory: &str,
+    ) {
+        if install_path == linux_root {
+            return;
+        }
+        let src_cfg = install_path.join(game_directory).join("cfg");
+        let dst_cfg = linux_root.join(game_directory).join("cfg");
+        if !src_cfg.is_dir() {
+            return;
+        }
+        if file_identity(&src_cfg).is_some() && file_identity(&src_cfg) == file_identity(&dst_cfg) {
+            return;
+        }
+        if let Err(error) = std::fs::create_dir_all(&dst_cfg) {
+            self.inner.logger.warn(&format!(
+                "[launch] не создана папка cfg нативной сборки: {error}"
+            ));
+            return;
+        }
+        let src_autoexec = src_cfg.join("autoexec.cfg");
+        let dst_autoexec = dst_cfg.join("autoexec.cfg");
+        if src_autoexec.is_file() {
+            let should_copy = match (
+                std::fs::metadata(&src_autoexec).and_then(|m| m.modified()),
+                std::fs::metadata(&dst_autoexec).and_then(|m| m.modified()),
+            ) {
+                (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
+                (_, Err(_)) => true,
+                _ => false,
+            };
+            if should_copy && let Err(error) = std::fs::copy(&src_autoexec, &dst_autoexec) {
+                self.inner.logger.warn(&format!(
+                    "[launch] не скопирован autoexec.cfg в нативную сборку: {error}"
+                ));
+            }
+        }
+        let src_config = src_cfg.join("config.cfg");
+        let dst_config = dst_cfg.join("config.cfg");
+        if src_config.is_file()
+            && !dst_config.exists()
+            && let Err(error) = std::fs::copy(&src_config, &dst_config)
+        {
+            self.inner.logger.warn(&format!(
+                "[launch] не скопирован config.cfg в нативную сборку: {error}"
+            ));
+        }
+    }
+
+    /// Переменные прямого TCP-моста presence для нативного Linux-клиента (`HLSR_PRESENCE_PORT` и
+    /// `HLSR_PRESENCE_TOKEN`, без Windows-имени канала и без Wine-ретранслятора).
+    fn native_presence_env(&self, config: &LaunchConfig) -> Option<Env> {
+        if config.presence_bridge != Some(true) {
+            return None;
+        }
+        let env = self.inner.extra_env_provider.as_ref()?()?;
+        let port = env
+            .get("HLSR_PRESENCE_PORT")
+            .and_then(|value| value.trim().parse::<u16>().ok())
+            .filter(|&port| port > 0)?;
+        let token = env
+            .get("HLSR_PRESENCE_TOKEN")
+            .filter(|token| !token.is_empty())?;
+        let mut out = Env::new();
+        out.insert("HLSR_PRESENCE_PORT".to_owned(), port.to_string());
+        out.insert("HLSR_PRESENCE_TOKEN".to_owned(), token.clone());
+        Some(out)
+    }
+
+    fn native_wrapper_path(&self, name: &str, env: &Env) -> Result<String, DeliveryError> {
+        let found = if self.inner.path.is_absolute(name) {
+            is_executable(Path::new(name)).then(|| name.to_owned())
+        } else if name.contains('/') {
+            None
+        } else {
+            executable_in_path(name, env).map(|path| path.to_string_lossy().into_owned())
+        };
+        found.ok_or_else(|| {
+            DeliveryError::new(
+                Code::ProtonWrapperMissing,
+                format!("Программа из параметров запуска не найдена: {name}"),
+            )
+        })
+    }
+
+    /// Подготавливает каталоги эпизодов (`episodic`, `ep2`) в нативной Linux-сборке:
+    /// при соседней `<install>-linux` прокидывает контент установленного эпизода из `install_path`
+    /// симлинками (не затирая локальные Linux-переопределения, `bin/` и `cfg/`), обеспечивает
+    /// строчные `gameinfo.txt`/`scenes` для чувствительной к регистру ФС Linux и подкладывает
+    /// нативные `client.so`/`server.so`/`sourceoptimizetool.so`, если они лежат в `bin/episodic`
+    /// или `ghostingmod/bin`.
+    fn prepare_native_linux_episodes(
+        &self,
+        install_path: &Path,
+        linux_root: &Path,
+        episode: &str,
+    ) -> Result<(), DeliveryError> {
+        let ep = episodes::episode_of(episode)?;
+        for each in ep.requires.iter().copied().chain([ep.id]) {
+            let dir = episodes::episode_of(each)?.dir;
+            let src = install_path.join(dir);
+            let dst = linux_root.join(dir);
+
+            if install_path != linux_root
+                && src.is_dir()
+                && let Err(error) = Self::sync_native_episode_tree(&src, &dst)
+            {
+                self.inner.logger.warn(&format!(
+                    "[launch] не подготовлен каталог эпизода {dir} в нативной сборке: {error}"
+                ));
+            }
+
+            if dst.is_dir() {
+                if let Err(error) = Self::ensure_linux_episode_case(&dst) {
+                    self.inner.logger.warn(&format!(
+                        "[launch] не выровнен регистр файлов эпизода {dir}: {error}"
+                    ));
+                }
+                if let Err(error) = Self::seed_native_episode_binaries(linux_root, &dst) {
+                    self.inner.logger.warn(&format!(
+                        "[launch] не скопированы Linux-библиотеки эпизода {dir}: {error}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_symlink_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+        if let Ok(meta) = std::fs::symlink_metadata(dst) {
+            if meta.file_type().is_symlink() {
+                if dst.exists() {
+                    return Ok(());
+                }
+                let _ = std::fs::remove_file(dst);
+            } else {
+                return Ok(());
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(src, dst)
+        }
+        #[cfg(not(unix))]
+        {
+            if src.is_file() {
+                std::fs::copy(src, dst).map(|_| ())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn copy_if_newer(src: &Path, dst: &Path) -> std::io::Result<bool> {
+        if !src.is_file() {
+            return Ok(false);
+        }
+        let should_copy = match (
+            std::fs::metadata(src).and_then(|m| m.modified()),
+            std::fs::metadata(dst).and_then(|m| m.modified()),
+        ) {
+            (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
+            (_, Err(_)) => true,
+            _ => false,
+        };
+        if !should_copy {
+            return Ok(false);
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+            let _ = std::fs::remove_file(dst);
+        }
+        std::fs::copy(src, dst)?;
+        Ok(true)
+    }
+
+    fn link_missing_dir_entries(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> {
+        let mut existing_lower: HashMap<String, PathBuf> = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(dst_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.file_type().is_ok_and(|ft| ft.is_symlink()) && !path.exists() {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                existing_lower.insert(name.to_lowercase(), path);
+            }
+        }
+        for entry in std::fs::read_dir(src_dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let lower = name.to_lowercase();
+            let src_path = entry.path();
+            if let Some(existing_dst) = existing_lower.get(&lower) {
+                let dst_is_real_dir = existing_dst.is_dir()
+                    && !std::fs::symlink_metadata(existing_dst)
+                        .is_ok_and(|m| m.file_type().is_symlink());
+                if dst_is_real_dir && src_path.is_dir() {
+                    Self::link_missing_dir_entries(&src_path, existing_dst)?;
+                }
+                continue;
+            }
+            let dst_path = dst_dir.join(&name);
+            Self::ensure_symlink_or_copy(&src_path, &dst_path)?;
+            existing_lower.insert(lower, dst_path);
+        }
+        Ok(())
+    }
+
+    fn sync_native_episode_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+        if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+            if dst.exists() {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(dst);
+        }
+        std::fs::create_dir_all(dst)?;
+
+        // Убираем битые симлинки, оставшиеся после обновления или удаления файлов в src.
+        if let Ok(entries) = std::fs::read_dir(dst) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|ft| ft.is_symlink()) && !path.exists() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+
+        let mut existing_lower: HashMap<String, PathBuf> = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(dst) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                existing_lower.insert(name.to_lowercase(), entry.path());
+            }
+        }
+
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let lower = name.to_lowercase();
+            let src_path = entry.path();
+
+            if lower == episodes::SYNC {
+                continue;
+            }
+            if lower == "bin" {
+                std::fs::create_dir_all(dst.join("bin"))?;
+                continue;
+            }
+            if lower == "cfg" {
+                let dst_cfg = dst.join("cfg");
+                std::fs::create_dir_all(&dst_cfg)?;
+                if let Ok(cfg_entries) = std::fs::read_dir(&dst_cfg) {
+                    for cfg_entry in cfg_entries.flatten() {
+                        let path = cfg_entry.path();
+                        if cfg_entry.file_type().is_ok_and(|ft| ft.is_symlink()) && !path.exists() {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+                if let Ok(cfg_entries) = std::fs::read_dir(&src_path) {
+                    for cfg_entry in cfg_entries.flatten() {
+                        let cfg_name = cfg_entry.file_name().to_string_lossy().into_owned();
+                        let cfg_lower = cfg_name.to_lowercase();
+                        if cfg_lower == "config.cfg" || cfg_lower == "autoexec.cfg" {
+                            continue;
+                        }
+                        Self::ensure_symlink_or_copy(&cfg_entry.path(), &dst_cfg.join(&cfg_name))?;
+                    }
+                }
+                continue;
+            }
+            if lower == "gameinfo.txt" {
+                Self::write_linux_episode_gameinfo(&src_path, &dst.join("gameinfo.txt"))?;
+                existing_lower.insert("gameinfo.txt".to_owned(), dst.join("gameinfo.txt"));
+                continue;
+            }
+            if lower == episodes::MARKER {
+                Self::ensure_symlink_or_copy(&src_path, &dst.join(episodes::MARKER))?;
+                existing_lower.insert(episodes::MARKER.to_owned(), dst.join(episodes::MARKER));
+                continue;
+            }
+            if lower == "scenes" {
+                Self::ensure_symlink_or_copy(&src_path, &dst.join("scenes"))?;
+                existing_lower.insert("scenes".to_owned(), dst.join("scenes"));
+                continue;
+            }
+
+            if let Some(existing_dst) = existing_lower.get(&lower) {
+                let dst_is_real_dir = existing_dst.is_dir()
+                    && !std::fs::symlink_metadata(existing_dst)
+                        .is_ok_and(|m| m.file_type().is_symlink());
+                if dst_is_real_dir && src_path.is_dir() {
+                    Self::link_missing_dir_entries(&src_path, existing_dst)?;
+                }
+                continue;
+            }
+            let dst_path = dst.join(&name);
+            Self::ensure_symlink_or_copy(&src_path, &dst_path)?;
+            existing_lower.insert(lower, dst_path);
+        }
+        Ok(())
+    }
+
+    /// На Linux-движке 2013 loose-каталог `hl2` до VPK перекрывает `hl2_sound_misc.vpk.sound.cache`
+    /// пустым `hl2/sound/sound.cache`, из-за чего в эпизодах пропадают звуки HL2. Переносим
+    /// loose-пути `hl2` после `hl2/hl2_misc.vpk` (как в `ghostingmod/gameinfo.txt`).
+    fn normalize_linux_episode_gameinfo(raw: &str) -> String {
+        let is_loose_hl2 = |line: &str| {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                return false;
+            }
+            let mut parts = trimmed.split_whitespace();
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(key), Some(val), None) => {
+                    (key.eq_ignore_ascii_case("game+game_write") && val.eq_ignore_ascii_case("hl2"))
+                        || (key.eq_ignore_ascii_case("game")
+                            && val.eq_ignore_ascii_case("|all_source_engine_paths|hl2"))
+                }
+                _ => false,
+            }
+        };
+        let is_hl2_misc_vpk = |line: &str| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("//") && trimmed.to_ascii_lowercase().contains("hl2/hl2_misc.vpk")
+        };
+
+        let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+        let Some(misc_idx) = lines.iter().position(|line| is_hl2_misc_vpk(line)) else {
+            return raw.to_owned();
+        };
+        let moved: Vec<&str> = lines[..misc_idx]
+            .iter()
+            .copied()
+            .filter(|line| is_loose_hl2(line))
+            .collect();
+        if moved.is_empty() {
+            return raw.to_owned();
+        }
+        let mut out = String::with_capacity(raw.len() + 64);
+        for (idx, line) in lines.iter().enumerate() {
+            if idx < misc_idx && is_loose_hl2(line) {
+                continue;
+            }
+            out.push_str(line);
+            if idx == misc_idx {
+                if !line.ends_with('\n') {
+                    out.push('\n');
+                }
+                for loose in &moved {
+                    out.push_str(loose);
+                    if !loose.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn write_linux_episode_gameinfo(src: &Path, dst: &Path) -> std::io::Result<()> {
+        let raw = std::fs::read_to_string(src)?;
+        let normalized = Self::normalize_linux_episode_gameinfo(&raw);
+        let needs_write = match std::fs::symlink_metadata(dst) {
+            Ok(meta) if meta.file_type().is_symlink() => true,
+            Ok(_) => std::fs::read_to_string(dst).ok().as_deref() != Some(normalized.as_str()),
+            Err(_) => true,
+        };
+        if needs_write {
+            if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+                let _ = std::fs::remove_file(dst);
+            }
+            std::fs::write(dst, normalized)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_linux_episode_case(episode_dir: &Path) -> std::io::Result<()> {
+        let lower_gameinfo = episode_dir.join("gameinfo.txt");
+        if !lower_gameinfo.exists()
+            && let Ok(entries) = std::fs::read_dir(episode_dir)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.eq_ignore_ascii_case("gameinfo.txt") && name != "gameinfo.txt" {
+                    Self::write_linux_episode_gameinfo(&entry.path(), &lower_gameinfo)?;
+                    break;
+                }
+            }
+        }
+        let lower_scenes = episode_dir.join("scenes");
+        let upper_scenes = episode_dir.join("Scenes");
+        if !lower_scenes.exists() && upper_scenes.is_dir() {
+            #[cfg(unix)]
+            {
+                Self::ensure_symlink_or_copy(Path::new("Scenes"), &lower_scenes)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn seed_native_episode_binaries(linux_root: &Path, episode_dir: &Path) -> std::io::Result<()> {
+        let stash = linux_root.join("bin").join("episodic");
+        let dst_bin = episode_dir.join("bin");
+        for lib in ["client.so", "server.so", "ghosting_verify.so"] {
+            let src = stash.join(lib);
+            let fallback = linux_root.join("ghostingmod").join("bin").join(lib);
+            let chosen = if src.is_file() {
+                Some(src)
+            } else if lib == "ghosting_verify.so" && fallback.is_file() {
+                Some(fallback)
+            } else {
+                None
+            };
+            if let Some(src) = chosen {
+                Self::copy_if_newer(&src, &dst_bin.join(lib))?;
+            }
+        }
+        let sgt_stash = stash.join("sourceoptimizetool.so");
+        let sgt_ghosting = linux_root
+            .join("ghostingmod")
+            .join("bin")
+            .join("sourceoptimizetool.so");
+        let sgt_src = if sgt_stash.is_file() {
+            Some(sgt_stash)
+        } else if sgt_ghosting.is_file() {
+            Some(sgt_ghosting)
+        } else {
+            None
+        };
+        if let Some(src) = sgt_src {
+            Self::copy_if_newer(&src, &dst_bin.join("sourceoptimizetool.so"))?;
+        }
+        Ok(())
+    }
+
+    /// Нативный запуск Source-игры на Linux (`hl2_linux`, без Proton/Wine): чистая среда без
+    /// AppImage, локаль `en_US.UTF-8` (`LOCPATH`), рендерер Vulkan (DXVK-native) по умолчанию или
+    /// OpenGL при `-gl`/`--opengl`, прямой TCP-мост presence, обёртки (`mangohud %command%`) и
+    /// `taskset` при `excludeCpu0`.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_native_linux_source(
+        &self,
+        game_id: &str,
+        install_path: &Path,
+        base: &'static LaunchConfig,
+        config: &LaunchConfig,
+        episode: Option<&str>,
+        installed: &Value,
+        settings: Option<Value>,
+    ) -> Result<NativeLinuxStarted, Failure> {
+        let linux_root = manifests::native_linux_root(install_path)
+            .unwrap_or_else(|| install_path.to_path_buf());
+        if let Some(episode) = episode {
+            self.prepare_native_linux_episodes(install_path, &linux_root, episode)?;
+        }
+        let (executable, _) = self.native_files_for(&linux_root, config)?;
+        if config.owns_steam_app_id_file {
+            crate::launch_service::enforce_steam_app_id_file(
+                &self.inner.path,
+                self.inner.logger.as_ref(),
+                &linux_root.to_string_lossy(),
+                config,
+            )?;
+        }
+        let (user_env, wrapper, user_args) = Self::proton_options_of(settings.as_ref());
+        let trusted: Vec<String> = config
+            .arguments
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        let null = Value::Null;
+        let mut merged_argv =
+            launch_args::merge_launch_arguments(&trusted, settings.as_ref().unwrap_or(&null));
+        merged_argv.extend(user_args);
+
+        let mut use_opengl = false;
+        let mut game_argv = Vec::with_capacity(merged_argv.len());
+        for arg in merged_argv {
+            if arg.eq_ignore_ascii_case("--opengl") || arg.eq_ignore_ascii_case("-gl") {
+                use_opengl = true;
+            } else if arg.eq_ignore_ascii_case("--vulkan") || arg.eq_ignore_ascii_case("-vk") {
+                use_opengl = false;
+            } else {
+                game_argv.push(arg);
+            }
+        }
+
+        let empty = json!({});
+        let language = launch_args::language_of(settings.as_ref().unwrap_or(&empty));
+        let language_options = game_language::ApplyOptions {
+            engine_language: hlsr_delivery::cfg_search::LanguageOption::Detect,
+            engine: game_language::EngineOptions {
+                platform: Platform::Linux,
+                default_language: None,
+                registry: &SystemRegistry,
+            },
+        };
+        if let Err(error) = game_language::apply(
+            &linux_root,
+            base.game_directory,
+            Some(&language),
+            &language_options,
+        ) {
+            self.inner
+                .logger
+                .warn(&format!("[launch] язык не применён: {}", error.message));
+        }
+        self.sync_native_linux_configs(install_path, &linux_root, base.game_directory);
+        self.prepare_configs(game_id, &linux_root, base, settings.as_ref());
+        if let Some(episode) = episode {
+            let stock = self.ghosting_stock_of(game_id, installed);
+            episodes::sync_config_in(&linux_root, episode, stock.as_deref())?;
+        }
+
+        let process = self.inner.host_env.clone().unwrap_or_else(process_env);
+        let appdir = process.get("APPDIR").filter(|dir| !dir.is_empty()).cloned();
+        let filter_appdir = |raw: &str| -> String {
+            let Some(appdir) = appdir.as_deref() else {
+                return raw.to_owned();
+            };
+            raw.split(PATH_DELIMITER)
+                .filter(|part| !part.is_empty() && !part.starts_with(appdir))
+                .collect::<Vec<_>>()
+                .join(&PATH_DELIMITER.to_string())
+        };
+        let existing_ld = process
+            .get("LD_LIBRARY_PATH")
+            .map(|value| filter_appdir(value))
+            .filter(|value| !value.is_empty());
+
+        let mut env = process.clone();
+        for key in STRIPPED_ENV {
+            env.remove(key);
+        }
+        for key in [
+            "HLSR_PRESENCE_PIPE",
+            "HLSR_PRESENCE_PORT",
+            "HLSR_PRESENCE_TOKEN",
+            "HLSR_LIVESPLIT_OVERLAY_DIR",
+        ] {
+            env.remove(key);
+        }
+        if appdir.is_some() {
+            let path = env.get("PATH").cloned().unwrap_or_default();
+            env.insert("PATH".to_owned(), filter_appdir(&path));
+        }
+
+        env.insert("LC_ALL".to_owned(), "en_US.UTF-8".to_owned());
+        env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+        let locale_dir = linux_root.join("bin").join("locale");
+        if locale_dir.exists() {
+            env.insert(
+                "LOCPATH".to_owned(),
+                locale_dir.to_string_lossy().into_owned(),
+            );
+        }
+        if !env
+            .get("SDL_VIDEODRIVER")
+            .is_some_and(|value| !value.is_empty())
+        {
+            env.insert("SDL_VIDEODRIVER".to_owned(), "x11".to_owned());
+        }
+        let app_id = config.steam_app_id.to_string();
+        env.insert("SteamAppId".to_owned(), app_id.clone());
+        env.insert("SteamGameId".to_owned(), app_id);
+
+        let bin_dir = linux_root.join("bin");
+        let mut ld_parts: Vec<String> = Vec::new();
+        if use_opengl {
+            ld_parts.push(bin_dir.join("opengl").to_string_lossy().into_owned());
+        }
+        ld_parts.push(bin_dir.to_string_lossy().into_owned());
+        ld_parts.push(bin_dir.join("compat32").to_string_lossy().into_owned());
+        if let Some(existing) = existing_ld {
+            ld_parts.push(existing);
+        }
+        env.insert(
+            "LD_LIBRARY_PATH".to_owned(),
+            ld_parts.join(&PATH_DELIMITER.to_string()),
+        );
+
+        let renderer = if use_opengl {
+            "opengl"
+        } else {
+            if !env
+                .get("DXVK_WSI_DRIVER")
+                .is_some_and(|value| !value.is_empty())
+            {
+                env.insert("DXVK_WSI_DRIVER".to_owned(), "SDL2".to_owned());
+            }
+            if !env
+                .get("DXVK_STATE_CACHE_PATH")
+                .is_some_and(|value| !value.is_empty())
+            {
+                env.insert(
+                    "DXVK_STATE_CACHE_PATH".to_owned(),
+                    linux_root.to_string_lossy().into_owned(),
+                );
+            }
+            if !env
+                .get("DXVK_LOG_PATH")
+                .is_some_and(|value| !value.is_empty())
+            {
+                env.insert("DXVK_LOG_PATH".to_owned(), "none".to_owned());
+            }
+            let dxvk_conf = linux_root.join("dxvk.conf");
+            if dxvk_conf.exists()
+                && !env
+                    .get("DXVK_CONFIG_FILE")
+                    .is_some_and(|value| !value.is_empty())
+            {
+                env.insert(
+                    "DXVK_CONFIG_FILE".to_owned(),
+                    dxvk_conf.to_string_lossy().into_owned(),
+                );
+            }
+            "vulkan"
+        };
+
+        if let Some(presence_env) = self.native_presence_env(config) {
+            env.extend(presence_env);
+        }
+        if let Some(overlay) = &self.inner.live_split_overlay {
+            let raw_settings = settings.as_ref().unwrap_or(&Value::Null);
+            match overlay.prepare_native(game_id, raw_settings) {
+                Ok(Some(dir)) => {
+                    let frame_path = env
+                        .get(crate::linux::livesplit_capture::NATIVE_FRAME_ENV)
+                        .filter(|v| !v.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            crate::linux::livesplit_capture::native_frame_path(None)
+                                .to_string_lossy()
+                                .into_owned()
+                        });
+                    env.insert(
+                        "HLSR_LIVESPLIT_OVERLAY_DIR".to_owned(),
+                        dir.to_string_lossy().into_owned(),
+                    );
+                    env.insert(
+                        crate::linux::livesplit_capture::NATIVE_FRAME_ENV.to_owned(),
+                        frame_path.clone(),
+                    );
+                    self.inner.logger.info(&format!(
+                        "[launch] оверлей LiveSplit (нативный): {}, кадр: {}",
+                        dir.join(crate::livesplit_overlay::CONFIG).to_string_lossy(),
+                        frame_path
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.inner.logger.warn(&format!(
+                        "[launch] оверлей LiveSplit не подготовлен: {}",
+                        error.message
+                    ));
+                }
+            }
+        }
+        env.extend(user_env);
+
+        let executable_text = executable.to_string_lossy().into_owned();
+        let mut command = executable_text.clone();
+        let mut spawn_argv = game_argv.clone();
+        if let Some((first, rest)) = wrapper.split_first() {
+            let resolved = self.native_wrapper_path(first, &env)?;
+            spawn_argv = rest
+                .iter()
+                .cloned()
+                .chain(std::iter::once(command))
+                .chain(spawn_argv)
+                .collect();
+            command = resolved;
+        }
+        if flag(settings.as_ref(), "excludeCpu0") {
+            let taskset = executable_in_path("taskset", &env);
+            let allowed = allowed_cpu_list_without_zero();
+            match (taskset, allowed) {
+                (Some(taskset), Some(allowed)) => {
+                    spawn_argv = ["-c".to_owned(), allowed, command]
+                        .into_iter()
+                        .chain(spawn_argv)
+                        .collect();
+                    command = taskset.to_string_lossy().into_owned();
+                }
+                _ => self.inner.logger.warn(
+                    "[launch] доступный набор CPU или taskset не найден; ограничение CPU 0 пропущено",
+                ),
+            }
+        }
+
+        let mut stdio = Stdio::Ignore;
+        if let Some(log_file) = self.game_log_file(game_id) {
+            let opened = (|| -> std::io::Result<std::fs::File> {
+                if let Some(parent) = log_file.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut file_options = std::fs::OpenOptions::new();
+                file_options.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt as _;
+                    file_options.mode(0o600);
+                }
+                let mut file = file_options.open(&log_file)?;
+                std::io::Write::write_all(
+                    &mut file,
+                    format!(
+                        "# {} native-linux ({renderer}): {executable_text} {}\n",
+                        js::iso_string((self.inner.now)()),
+                        game_argv.join(" ")
+                    )
+                    .as_bytes(),
+                )?;
+                Ok(file)
+            })();
+            match opened {
+                Ok(file) => stdio = Stdio::Log(file),
+                Err(error) => self
+                    .inner
+                    .logger
+                    .warn(&format!("[launch] журнал запуска не открыт: {error}")),
+            }
+        }
+
+        let child = self.inner.spawner.spawn(
+            &command,
+            &spawn_argv,
+            SpawnOptions {
+                env,
+                cwd: Some(linux_root.clone()),
+                stdio,
+                detached: true,
+                windows_hide: None,
+            },
+        );
+        child.spawned().await.map_err(Failure::from)?;
+        Ok(NativeLinuxStarted {
+            child,
+            executable_path: executable,
+            root: linux_root,
+            renderer,
+        })
+    }
+
     /// `startSource(gameId, installed, config, settings)`: язык, подготовка файла игрока, мост
     /// presence, мост к Steam, журнал запуска.
     pub async fn start_source(
@@ -1221,8 +2125,16 @@ impl LaunchService {
         config: &'static LaunchConfig,
         settings: Option<Value>,
     ) -> Result<Started, Failure> {
-        self.start_source_episode(game_id, install_path, config, config, None, &Value::Null, settings)
-            .await
+        self.start_source_episode(
+            game_id,
+            install_path,
+            config,
+            config,
+            None,
+            &Value::Null,
+            settings,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1237,6 +2149,14 @@ impl LaunchService {
         settings: Option<Value>,
     ) -> Result<Started, Failure> {
         let (executable, _) = self.files_for(install_path, config)?;
+        if config.owns_steam_app_id_file {
+            crate::launch_service::enforce_steam_app_id_file(
+                &self.inner.path,
+                self.inner.logger.as_ref(),
+                &install_path.to_string_lossy(),
+                config,
+            )?;
+        }
         let (proton_env, wrapper, proton_args) = Self::proton_options_of(settings.as_ref());
         let trusted: Vec<String> = config
             .arguments
@@ -1372,10 +2292,14 @@ impl LaunchService {
         );
     }
 
-    /// `describeAvailability(gameId)`: `{ok, code}` — настроен ли Proton и найден ли umu.
+    /// `describeAvailability(gameId)`: `{ok, code}` — нативные Linux-игры готовы без Proton,
+    /// остальным нужен настроенный Proton и `umu-run`.
     pub fn describe_availability(&self, game_id: &str) -> Value {
         if self.config_for(game_id).is_err() {
             return json!({"ok": false, "code": "LAUNCH_CONFIG_INVALID"});
+        }
+        if manifests::is_native_linux_game(game_id) {
+            return json!({"ok": true, "code": null});
         }
         let Some(runner) = self
             .inner

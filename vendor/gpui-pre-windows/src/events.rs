@@ -985,7 +985,22 @@ impl WindowsWindowInner {
 
         let callback = self.state.callbacks.hit_test_window_control.take();
         let drag_area = if let Some(mut callback) = callback {
+            // HLSR: хит-тест областей окна идёт по точным координатам `lparam` из `WM_NCHITTEST`.
+            let mut cursor_point = POINT {
+                x: lparam.signed_loword().into(),
+                y: lparam.signed_hiword().into(),
+            };
+            unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+            let scale_factor = self.state.scale_factor.get();
+            self.state
+                .hit_test_mouse_position
+                .set(Some(logical_point(
+                    cursor_point.x as f32,
+                    cursor_point.y as f32,
+                    scale_factor,
+                )));
             let area = callback();
+            self.state.hit_test_mouse_position.set(None);
             self.state
                 .callbacks
                 .hit_test_window_control

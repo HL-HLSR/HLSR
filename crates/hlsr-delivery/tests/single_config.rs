@@ -1035,23 +1035,40 @@ fn ghosting_migration_on_linux_fixes_the_save_deletion_bind() {
     let search = search();
     let autoexec = path_in(&root, "ghostingmod/cfg/autoexec.cfg");
     std::fs::create_dir_all(autoexec.parent().unwrap()).unwrap();
-    let own = "gh_name \"me\"\r\n  bind h \"save :; reload\"\r\nexec hlsr-binds.cfg\r\n";
-    for (platform, bind) in [
-        (Platform::Linux, "  bind h \"save /; reload\"\r\n"),
-        (Platform::Win32, "  bind h \"save :; reload\"\r\n"),
-    ] {
-        std::fs::write(&autoexec, own).unwrap();
-        let _ = std::fs::remove_file(path_in(&root, ".hlsr/config-setup.json"));
-        let ctx = Ctx {
-            platform,
-            ..ctx(&search, &root, "ghosting-renewed", "ghostingmod")
-        };
-        let result = config_migration::migrate(&ctx, &PrepareOptions::default()).unwrap();
-        assert!(result.migrated);
-        let text = String::from_utf8(std::fs::read(&autoexec).unwrap()).unwrap();
-        assert!(text.contains(bind), "{platform:?}: {text}");
-        assert!(!text.contains("exec hlsr-"), "{text}");
+    for old in ["save :; reload", "save /; reload"] {
+        let own = format!("gh_name \"me\"\r\n  bind h \"{old}\"\r\nexec hlsr-binds.cfg\r\n");
+        for (platform, bind) in [
+            (
+                Platform::Linux,
+                "  bind h \"save a/b; reload\"\r\n".to_owned(),
+            ),
+            (Platform::Win32, format!("  bind h \"{old}\"\r\n")),
+        ] {
+            std::fs::write(&autoexec, &own).unwrap();
+            let _ = std::fs::remove_file(path_in(&root, ".hlsr/config-setup.json"));
+            let ctx = Ctx {
+                platform,
+                ..ctx(&search, &root, "ghosting-renewed", "ghostingmod")
+            };
+            let result = config_migration::migrate(&ctx, &PrepareOptions::default()).unwrap();
+            assert!(result.migrated);
+            let text = String::from_utf8(std::fs::read(&autoexec).unwrap()).unwrap();
+            assert!(text.contains(&bind), "{platform:?} ({old}): {text}");
+            assert!(!text.contains("exec hlsr-"), "{text}");
+        }
     }
+
+    // Already-migrated Linux autoexec with legacy `save /; reload` gets upgraded by ensure().
+    let legacy = "gh_name \"me\"\r\n  bind h \"save /; reload\"\r\n";
+    std::fs::write(&autoexec, legacy).unwrap();
+    let ctx = Ctx {
+        platform: Platform::Linux,
+        ..ctx(&search, &root, "ghosting-renewed", "ghostingmod")
+    };
+    let ensured = player_config::ensure(&ctx).unwrap();
+    assert!(!ensured.created);
+    let text = String::from_utf8(std::fs::read(&autoexec).unwrap()).unwrap();
+    assert_eq!(text, "gh_name \"me\"\r\n  bind h \"save a/b; reload\"\r\n");
 }
 
 #[test]

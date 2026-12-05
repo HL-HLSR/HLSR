@@ -169,6 +169,9 @@ impl Ctx {
                 logger: Some(self.logger()),
                 rate_limiter: self.limiter.clone(),
                 clock: Some(Arc::new(move || clock_now)),
+                // Сценарии записаны с 0.4.7, он стирал папку целиком. Файлы пользователя LiveSplit
+                // проверяют тесты `livesplit_user_data_*` в конце файла.
+                wipe_user_data: true,
                 ..ToolOptions::default()
             },
         )
@@ -574,6 +577,7 @@ async fn livesplit_starts_with_game_splits_and_restarts_for_others() {
         splits: Some(splits.to_owned()),
         restart,
         server_port: None,
+        proton: false,
     };
 
     let started = service
@@ -786,14 +790,15 @@ async fn dropped_install_releases_service() {
 // ---------------------------------------------------------------- 0.4.9: зависимости «Демо»
 
 /// Реестр `ToolService` 0.4.9 — `REGISTRY` и `DEPENDENCIES`; каналы `tool-*` видят только панель.
+/// LiveSplit для Linux — тоже зависимость (ставится вместе с LiveSplit, своей карточки нет).
 #[test]
 fn dependencies_are_in_the_service_registry_but_not_on_the_panel() {
     assert_eq!(
         tools::registry().keys().collect::<Vec<_>>(),
-        ["livesplit", "ffmpeg", "bxt-rs"]
+        ["livesplit", "ffmpeg", "bxt-rs", "livesplit-linux"]
     );
     assert_eq!(tools::ids(), ["livesplit"]);
-    for id in [tools::FFMPEG, tools::BXTRS] {
+    for id in [tools::FFMPEG, tools::BXTRS, tools::LIVESPLIT_NATIVE] {
         assert_eq!(tools::manifest_of(id), None);
         assert_eq!(tools::dependency_of(id), tools::registry().get(id));
     }
@@ -993,4 +998,243 @@ async fn extract_takes_only_listed_files_flat_and_verifies_them() {
         ["ffmpeg.exe", "ffprobe.exe", "installed.json"]
     );
     assert!(!paths.downloads.join("ffmpeg-9.zip").exists());
+}
+
+/// Архив LiveSplit из файлов `(путь, текст)`: zip, раздаётся сервером; манифест инструмента
+/// `livesplit` этой версии.
+async fn livesplit_archive(root: &Path, version: &str, files: &[(&str, &str)]) -> (Server, Value) {
+    let source = root.join(format!("src-{version}"));
+    for (rel, text) in files {
+        let file = source.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let zip = root.join(format!("LiveSplit-{version}.zip"));
+    ArchiveService::new(real_7za(), Arc::new(MemoryLogger::default()))
+        .create_zip(
+            &zip,
+            CreateOptions {
+                cwd: Some(source),
+                files: vec![".".to_owned()],
+                ..CreateOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    let bytes = std::fs::read(&zip).unwrap();
+    let server = serve_files(&[("LiveSplit.zip", bytes.clone())]).await;
+    let archive = described(&server, "LiveSplit.zip", &bytes);
+    let manifest = json!({
+        "version": version, "executable": "LiveSplit.exe",
+        "archive": {"filename": "LiveSplit.zip", "size": archive["size"], "sha256": archive["sha256"],
+                    "providers": [{"id": "a", "url": archive["url"]}]},
+    });
+    (server, manifest)
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Все файлы папки, пути от неё с «/».
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else {
+                let rel = entry.path().strip_prefix(dir).unwrap().to_owned();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Переустановка LiveSplit переносит сплиты с рекордами, раскладки и `settings.cfg` поверх файлов
+/// архива (сплиты Ghosting есть и в архиве); удаление их оставляет, следующая установка подхватывает.
+#[tokio::test]
+async fn livesplit_user_data_survives_reinstall_and_remove() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = resolve_library(&root.path().join("lib").to_string_lossy()).unwrap();
+    let target = paths.tools.join("livesplit");
+
+    let (_v1, manifest) = livesplit_archive(
+        root.path(),
+        "1.0.0",
+        &[
+            ("LiveSplit.exe", "exe 1"),
+            ("settings.cfg", "settings 1"),
+            ("splits/maps/maps.lss", "maps 1"),
+            ("splits/maps/maps.lsl", "layout 1"),
+        ],
+    )
+    .await;
+    let (service, _) = deps_service(&paths, "livesplit", manifest);
+    service.install("livesplit", None).await.unwrap();
+
+    // Пользователь бегает: рекорды в сплитах, свои сплиты и раскладки, настройки.
+    std::fs::write(target.join("settings.cfg"), "my settings").unwrap();
+    std::fs::write(target.join("splits/maps/maps.lss"), "maps PB").unwrap();
+    std::fs::create_dir_all(target.join("splits/hlsr/hl1-won")).unwrap();
+    std::fs::write(target.join("splits/hlsr/hl1-won/hl1.lss"), "hl1 PB").unwrap();
+    std::fs::write(target.join("my run.lss"), "mine").unwrap();
+    std::fs::create_dir_all(target.join("Layouts")).unwrap();
+    std::fs::write(target.join("Layouts/big.LSL"), "big layout").unwrap();
+    std::fs::write(target.join("cache.json"), "cache").unwrap();
+
+    let (_v2, manifest) = livesplit_archive(
+        root.path(),
+        "2.0.0",
+        &[
+            ("LiveSplit.exe", "exe 2"),
+            ("settings.cfg", "settings 2"),
+            ("splits/maps/maps.lss", "maps 2"),
+            ("splits/maps/maps.lsl", "layout 2"),
+            ("splits/chapters/chapters.lss", "chapters 2"),
+        ],
+    )
+    .await;
+    let (service, logger) = deps_service(&paths, "livesplit", manifest);
+    service.install("livesplit", None).await.unwrap();
+    assert_eq!(
+        files_in(&target),
+        [
+            "Layouts/big.LSL",
+            "LiveSplit.exe",
+            "installed.json",
+            "my run.lss",
+            "settings.cfg",
+            "splits/chapters/chapters.lss",
+            "splits/hlsr/hl1-won/hl1.lss",
+            "splits/maps/maps.lsl",
+            "splits/maps/maps.lss",
+        ]
+    );
+    assert_eq!(read(&target.join("LiveSplit.exe")), "exe 2");
+    assert_eq!(read(&target.join("settings.cfg")), "my settings");
+    assert_eq!(read(&target.join("splits/maps/maps.lss")), "maps PB");
+    // Файл архива, который пользователь не менял, всё равно его: остаётся его копия.
+    assert_eq!(read(&target.join("splits/maps/maps.lsl")), "layout 1");
+    assert_eq!(
+        read(&target.join("splits/chapters/chapters.lss")),
+        "chapters 2"
+    );
+    assert_eq!(read(&target.join("splits/hlsr/hl1-won/hl1.lss")), "hl1 PB");
+    assert_eq!(read(&target.join("Layouts/big.LSL")), "big layout");
+    assert_eq!(service.status("livesplit")["version"], "2.0.0");
+    assert!(
+        names(&paths.staging).is_empty(),
+        "{:?}",
+        names(&paths.staging)
+    );
+    assert!(!paths.backups.exists());
+    let log = logger.take();
+    assert!(!log.iter().any(|(level, _)| *level == "error"), "{log:?}");
+
+    let removed = service.remove("livesplit").unwrap();
+    assert_eq!(removed["status"], "removed");
+    assert_eq!(
+        files_in(&target),
+        [
+            "Layouts/big.LSL",
+            "my run.lss",
+            "settings.cfg",
+            "splits/chapters/chapters.lss",
+            "splits/hlsr/hl1-won/hl1.lss",
+            "splits/maps/maps.lsl",
+            "splits/maps/maps.lss",
+        ]
+    );
+    assert_eq!(service.status("livesplit")["state"], "not-installed");
+    assert!(names(&paths.staging).is_empty());
+    // Повторное удаление: от программы ничего не осталось — «не установлен», файлы на месте.
+    assert_eq!(
+        service.remove("livesplit").unwrap()["status"],
+        "not-installed"
+    );
+    assert_eq!(read(&target.join("splits/maps/maps.lss")), "maps PB");
+    assert!(
+        logger
+            .take()
+            .iter()
+            .any(|(_, line)| line.contains("сплиты и настройки оставлены")),
+    );
+
+    service.install("livesplit", None).await.unwrap();
+    assert_eq!(read(&target.join("LiveSplit.exe")), "exe 2");
+    assert_eq!(read(&target.join("splits/maps/maps.lss")), "maps PB");
+    assert_eq!(read(&target.join("settings.cfg")), "my settings");
+    assert_eq!(service.status("livesplit")["state"], "ready");
+}
+
+/// Другие инструменты удаляются целиком, как в 0.4.7.
+#[tokio::test]
+async fn other_tools_are_removed_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = resolve_library(&root.path().join("lib").to_string_lossy()).unwrap();
+    let dll = b"MZ bxt-rs".to_vec();
+    let server = serve_files(&[("bxt_rs.dll", dll.clone())]).await;
+    let archive = described(&server, "bxt_rs.dll", &dll);
+    let manifest = json!({
+        "version": "won-1", "executable": "bxt_rs.dll", "raw": true,
+        "archive": {"filename": "bxt_rs.dll", "size": archive["size"], "sha256": archive["sha256"],
+                    "providers": [{"id": "hlsr", "url": archive["url"]}]},
+    });
+    let (service, _) = deps_service(&paths, "bxt-rs", manifest);
+    service.install("bxt-rs", None).await.unwrap();
+    let target = paths.tools.join("bxt-rs");
+    std::fs::write(target.join("settings.cfg"), "x").unwrap();
+    std::fs::write(target.join("run.lss"), "x").unwrap();
+    service.remove("bxt-rs").unwrap();
+    assert!(!target.exists());
+}
+
+/// Перенос не удался — установка проходит, прежняя папка целиком остаётся в `Backups/`.
+#[cfg(unix)]
+#[tokio::test]
+async fn livesplit_user_data_that_cannot_move_stays_in_backups() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let paths = resolve_library(&root.path().join("lib").to_string_lossy()).unwrap();
+    let target = paths.tools.join("livesplit");
+    let files = [("LiveSplit.exe", "exe"), ("splits/maps/maps.lss", "maps")];
+    let (_server, manifest) = livesplit_archive(root.path(), "1.0.0", &files).await;
+    let (service, _) = deps_service(&paths, "livesplit", manifest);
+    service.install("livesplit", None).await.unwrap();
+    std::fs::write(target.join("splits/maps/maps.lss"), "maps PB").unwrap();
+
+    // Из старой splits/maps нельзя ничего вынести: перенос рекордов не удастся.
+    let maps = target.join("splits/maps");
+    std::fs::set_permissions(&maps, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (_server, manifest) = livesplit_archive(root.path(), "2.0.0", &files).await;
+    let (service, logger) = deps_service(&paths, "livesplit", manifest);
+    let installed = service.install("livesplit", None).await;
+
+    let backups = names(&paths.backups);
+    for backup in &backups {
+        let maps = paths.backups.join(backup).join("splits/maps");
+        let _ = std::fs::set_permissions(&maps, std::fs::Permissions::from_mode(0o755));
+    }
+    installed.unwrap();
+    let backups = names(&paths.backups);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert!(backups[0].starts_with("livesplit-"), "{backups:?}");
+    assert_eq!(
+        read(&paths.backups.join(&backups[0]).join("splits/maps/maps.lss")),
+        "maps PB"
+    );
+    assert_eq!(service.status("livesplit")["version"], "2.0.0");
+    assert_eq!(read(&target.join("splits/maps/maps.lss")), "maps");
+    assert!(names(&paths.staging).is_empty());
+    let log = logger.take();
+    assert!(
+        log.iter().any(|(level, line)| *level == "error"
+            && line.contains("не все файлы пользователя livesplit перенесены")
+            && line.contains(&backups[0])),
+        "{log:?}"
+    );
 }

@@ -498,7 +498,7 @@ macro_rules! scenarios {
 scenarios! {
     #[cfg_attr(windows, ignore = "фикстура снята в Linux: ярлыки .desktop, байты путей в installed.json")]
     statuses_and_menu_match_0_4_7 => "статусы и меню игры",
-    #[cfg_attr(windows, ignore = "фикстура снята в Linux: бинд удаления сейва «save /» (в Windows «save :»)")]
+    #[cfg_attr(windows, ignore = "фикстура снята в Linux: бинд удаления сейва «save a/b» (в Windows «save :»)")]
     settings_and_personalization_match_0_4_7 => "настройки игры и персонализация",
     #[ignore = "0.4.9 (задача A): «Конфиги» пишут в файл игрока, game-config-read/-write с sha256 — single_config.rs, config_selftests.rs"]
     configs_cfg_files_and_runs_match_0_4_7 => "конфиги, cfg-файлы и записи",

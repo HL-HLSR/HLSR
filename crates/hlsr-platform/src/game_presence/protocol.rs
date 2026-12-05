@@ -16,6 +16,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_LINE_BYTES: usize = 2048;
 pub const LIFECYCLES: [&str; 3] = ["menu", "playing", "exited"];
 pub const PLATFORMS: [&str; 2] = ["twitch", "youtube"];
+pub const EPISODE_TARGETS: [&str; 3] = ["hl2", "ep1", "ep2"];
 pub const EMOTE_PX_MIN: f64 = 8.0;
 pub const EMOTE_PX_MAX: f64 = 128.0;
 
@@ -24,6 +25,7 @@ const CHAT_SUBSCRIBE_FIELDS: [&str; 5] = ["v", "type", "session", "platform", "i
 const CHAT_UNSUBSCRIBE_FIELDS: [&str; 3] = ["v", "type", "session"];
 const EMOTE_SET_FIELDS: [&str; 4] = ["v", "type", "session", "roomId"];
 const EMOTE_RESOLVE_FIELDS: [&str; 5] = ["v", "type", "session", "name", "px"];
+const EPISODE_SWITCH_FIELDS: [&str; 4] = ["v", "type", "session", "target"];
 const STATE_FIELDS: [&str; 10] = [
     "v",
     "type",
@@ -104,6 +106,10 @@ pub enum Message {
         name: String,
         px: Option<u32>,
     },
+    EpisodeSwitch {
+        session: String,
+        target: String,
+    },
 }
 
 impl Message {
@@ -114,15 +120,18 @@ impl Message {
             | Message::ChatSubscribe { session, .. }
             | Message::ChatUnsubscribe { session }
             | Message::EmoteSet { session, .. }
-            | Message::EmoteResolve { session, .. } => session,
+            | Message::EmoteResolve { session, .. }
+            | Message::EpisodeSwitch { session, .. } => session,
             Message::State(state) => &state.session,
         }
     }
 
-    /// Сообщение потребителям чата (`chatHandler`): всё, кроме `hello` и `state`.
+    /// Сообщение потребителям чата (`chatHandler`): всё, кроме `hello`, `state` и `episode.switch`.
     pub fn to_chat(&self) -> Option<ChatMessage> {
         Some(match self.clone() {
-            Message::Hello { .. } | Message::State(_) => return None,
+            Message::Hello { .. } | Message::State(_) | Message::EpisodeSwitch { .. } => {
+                return None;
+            }
             Message::ChatSubscribe {
                 session,
                 platform,
@@ -172,6 +181,9 @@ impl Message {
             }
             Message::EmoteResolve { session, name, px } => {
                 json!({"type": "emote.resolve", "session": session, "name": name, "px": px})
+            }
+            Message::EpisodeSwitch { session, target } => {
+                json!({"type": "episode.switch", "session": session, "target": target})
             }
         }
     }
@@ -283,6 +295,7 @@ pub fn parse_line(line: &str) -> Result<Message, String> {
         Some("chat.unsubscribe") => parse_chat_unsubscribe(raw),
         Some("emote.set") => parse_emote_set(raw),
         Some("emote.resolve") => parse_emote_resolve(raw),
+        Some("episode.switch") => parse_episode_switch(raw),
         _ => fail("UNKNOWN_TYPE"),
     }
 }
@@ -356,6 +369,16 @@ fn parse_emote_resolve(raw: &Map<String, Value>) -> Result<Message, String> {
         }
     }
     Ok(Message::EmoteResolve { session, name, px })
+}
+
+fn parse_episode_switch(raw: &Map<String, Value>) -> Result<Message, String> {
+    unknown_field(raw, &EPISODE_SWITCH_FIELDS)?;
+    let session = session_of(raw)?;
+    let target = match raw.get("target").and_then(Value::as_str) {
+        Some(target) if EPISODE_TARGETS.contains(&target) => target.to_owned(),
+        _ => return fail("BAD_TARGET"),
+    };
+    Ok(Message::EpisodeSwitch { session, target })
 }
 
 fn parse_state(raw: &Map<String, Value>) -> Result<Message, String> {
@@ -526,4 +549,24 @@ pub fn encode_badge_ready(name: &str, wide: u32, tall: u32, rgba_base64: &str) -
 /// `encodeEmoteMiss(name)`: эмоута нет.
 pub fn encode_emote_miss(name: &str) -> String {
     line(&json!({"v": PROTOCOL_VERSION, "type": "emote.miss", "name": slice_safe(name, 47)}))
+}
+
+/// Сообщить игре, какие эпизоды Ghosting установлены в HLSR и поддерживает ли лаунчер переключение.
+pub fn encode_episodes(ep1: bool, ep2: bool, can_switch: bool) -> String {
+    line(&json!({
+        "v": PROTOCOL_VERSION,
+        "type": "episodes",
+        "ep1": ep1,
+        "ep2": ep2,
+        "canSwitch": can_switch,
+    }))
+}
+
+/// Подтверждение игре, что лаунчер принял запрос переключения и запустит выбранный эпизод после выхода.
+pub fn encode_episode_switching(target: &str) -> String {
+    line(&json!({
+        "v": PROTOCOL_VERSION,
+        "type": "episode.switching",
+        "target": target,
+    }))
 }

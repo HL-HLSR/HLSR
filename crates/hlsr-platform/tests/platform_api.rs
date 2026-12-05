@@ -1843,3 +1843,120 @@ async fn render_active_refuses_and_before_launch_runs_first() {
         format!("[game-delivery] подготовка к запуску {GHOSTING}: mute не снят")
     )));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_livesplit_overlay_capture_detects_native_livesplit_without_proton() {
+    use base64::Engine as _;
+    use hlsr_platform::linux::livesplit_capture::{
+        NATIVE_FRAME_ENV, NATIVE_FRAME_MAGIC, NATIVE_HEADER_BYTES,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let lib = root.join("lib");
+    let data = root.join("data");
+    let shm = root.join("native-livesplit-frame");
+    std::fs::create_dir_all(&data).unwrap();
+    install_game(&lib, GHOSTING);
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let (w, h) = (32_u32, 24_u32);
+    let mut frame = vec![0_u8; NATIVE_HEADER_BYTES + (w * h * 4) as usize];
+    frame[0..4].copy_from_slice(&NATIVE_FRAME_MAGIC.to_le_bytes());
+    frame[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    frame[8..12].copy_from_slice(&w.to_le_bytes());
+    frame[12..16].copy_from_slice(&h.to_le_bytes());
+    frame[16..24].copy_from_slice(&now_ms.to_le_bytes());
+    frame[32..36].copy_from_slice(&std::process::id().to_le_bytes());
+    for px in frame[NATIVE_HEADER_BYTES..].as_chunks_mut::<4>().0 {
+        *px = [0x10, 0x20, 0x30, 0xFF];
+    }
+    std::fs::write(&shm, &frame).unwrap();
+
+    let logger: Arc<dyn Logger> = Arc::new(MemoryLogger::default());
+    let factory = Arc::new(Factory {
+        steam: Arc::new(FakeSteam::default()),
+        world: Arc::new(Mutex::new(World::default())),
+        plans: Arc::default(),
+        availability: Arc::new(Mutex::new(json!({"ok": true, "code": null}))),
+        hint: Arc::new(Mutex::new(None)),
+        logger: logger.clone(),
+        created: Arc::new(Mutex::new(Vec::new())),
+        fail_delivery: Arc::new(AtomicBool::new(false)),
+    });
+    let env = Environment::new(
+        [(NATIVE_FRAME_ENV, shm.to_string_lossy().into_owned())],
+        false,
+    );
+    let mut options = PlatformOptions::new(factory);
+    options.logger = logger.clone();
+    options.user_data_path = Some(data.clone());
+    options.env = env.clone();
+    options.platform = Platform::Linux;
+    options.proton = None;
+    options.overlay = None;
+    let platform = PlatformApi::new(options);
+
+    let delivery = DeliveryApi::new(ApiOptions {
+        library_path: lib.to_string_lossy().into_owned(),
+        launcher_version: "0.5.0".to_owned(),
+        user_data_path: Some(data),
+        env,
+        desktop: root.join("Desktop"),
+        launcher: LauncherIdentity {
+            exec_path: root.join("hlsr"),
+            app_image: None,
+            packaged: true,
+            app_path: None,
+        },
+        ports: ApiPorts {
+            logger,
+            notifier: Arc::new(SilentNotifier),
+            telemetry: None,
+            presence: None,
+            overlay: None,
+            dialogs: Arc::new(NoDialogs),
+            shell: Arc::new(NoShell),
+            registry: Arc::new(FakeRegistry::default()),
+            free_space: Arc::new(FakeFreeSpace::default()),
+            proton_prefix: None,
+        },
+        clock: None,
+        factory: Some(platform.service_factory()),
+        download_settings: None,
+        library_store: None,
+        schedule_updates: false,
+    });
+    platform.bind_delivery(&delivery);
+
+    let reply = platform
+        .call("livesplit-overlay-capture", &[json!(GHOSTING)])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["width"], 32);
+    assert_eq!(reply["height"], 24);
+    assert_eq!(reply["prefixGameId"], Value::Null);
+    assert_eq!(reply["otherGame"], false);
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(reply["pixels"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded.len(), (w * h * 4) as usize);
+    assert_eq!(&decoded[..4], &[0x10, 0x20, 0x30, 0xFF]);
+
+    // После чистого закрытия LiveSplitLinux (pid = 0) статус меняется на not-running.
+    frame[32..36].copy_from_slice(&0_u32.to_le_bytes());
+    std::fs::write(&shm, &frame).unwrap();
+    let closed = platform
+        .call("livesplit-overlay-capture", &[json!(GHOSTING)])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed["status"], "not-running", "{closed}");
+}

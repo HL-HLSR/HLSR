@@ -147,12 +147,13 @@ pub fn items(lang: Language, state: Option<&Value>, episode: Option<bool>) -> Ve
                 ),
                 (Some(_), None) => String::new(),
             };
-            let episode = episode.filter(|_| item.id == "uninstall");
+            // Эпизод касается «Удалить» и «Скриншоты»: у нескачанного эпизода нет своей папки.
+            let episode = episode.filter(|_| item.id == "uninstall" || item.id == "screenshots");
             if enabled && episode == Some(false) {
                 enabled = false;
                 hint = tr(lang, reason_key("episode-not-installed"), &[]);
             }
-            let label = if episode.is_some() {
+            let label = if episode.is_some() && item.id == "uninstall" {
                 "#L_GM_UNINSTALL_EPISODE"
             } else {
                 item.label
@@ -305,6 +306,23 @@ mod tests {
             "uninstall",
         );
         assert_eq!(delete.hint, "Сначала закрой игру");
+    }
+
+    #[test]
+    fn screenshots_of_a_not_downloaded_episode_are_unavailable() {
+        let shots = row(
+            &items(Language::Ru, Some(&state(json!({}))), Some(true)),
+            "screenshots",
+        );
+        assert!(shots.enabled);
+        assert_eq!(shots.label, "Открыть папку скриншотов");
+        let missing = row(
+            &items(Language::Ru, Some(&state(json!({}))), Some(false)),
+            "screenshots",
+        );
+        assert!(!missing.enabled);
+        assert_eq!(missing.label, "Открыть папку скриншотов");
+        assert_eq!(missing.hint, "Эпизод ещё не скачан");
     }
 
     #[test]

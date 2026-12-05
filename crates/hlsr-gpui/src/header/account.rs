@@ -493,6 +493,7 @@ impl Render for AccountMenu {
         menu_keys(
             div()
                 .id("account-menu")
+                .occlude()
                 .role(Role::Button)
                 .button_text()
                 .aria_label(label)

@@ -78,6 +78,13 @@ fn every_main_button_state_has_its_icon_label_and_tone() {
             Tone::Progress,
         ),
         (
+            "episode-update",
+            "fas fa-sync-alt",
+            "Update",
+            "Обновить",
+            Tone::Progress,
+        ),
+        (
             "unavailable",
             "fas fa-ban",
             "Unavailable",
@@ -408,6 +415,33 @@ fn damaged_files_count_and_show_the_bar() {
     assert_eq!(view.right_meta, "50%");
     let repairing = status("repairing", json!({"checked": 0, "totalChecked": 7}));
     assert_eq!(bar(&repairing).total_text, "7 files");
+}
+
+#[test]
+fn damaged_files_add_a_repair_button_next_to_play() {
+    let damaged = |main: &str, action: &str| {
+        status(
+            "files-damaged",
+            json!({"installedVersion": "1.0.14", "integrity": {"damaged": 5},
+                   "mainButton": {"state": main, "action": action, "enabled": true}}),
+        )
+    };
+    let view = bar(&damaged("ready", "play"));
+    assert!(view.can_repair);
+    assert_eq!(view.button.action, "play");
+    assert!(bar(&damaged("update-available", "update")).can_repair);
+    // Главная кнопка уже «Восстановить» (сведения о сборке неверны) или игра идёт — без второй.
+    assert!(!bar(&damaged("repair-required", "repair")).can_repair);
+    assert!(!bar(&damaged("game-running", "stop")).can_repair);
+    // Всё цело или игра не установлена — кнопки нет.
+    assert!(
+        !bar(&status(
+            "files-valid",
+            json!({"installedVersion": "1.0.14"})
+        ))
+        .can_repair
+    );
+    assert!(!bar(&status("files-damaged", json!({}))).can_repair);
 }
 
 #[test]
@@ -831,14 +865,15 @@ fn a_selected_episode_swaps_only_the_play_button() {
         "ep2": {"installed": false, "size": 0.7 * gb, "paused": false},
     });
     let delivery = ghosting("ready", ready.clone(), none.clone());
-    // Сама Ghosting: «Играть», бейджи у обоих эпизодов — их общий размер.
+    // Сама Ghosting: «Играть»; бейдж — сколько скачает «Скачать» эпизода: Episode One — только
+    // он, Episode Two — с недостающим Episode One.
     let base = ghosting_view("HL1 MOVEMENT", &delivery, Language::Ru);
     assert_eq!(base.button.state, "ready");
     assert_eq!(base.menu_episode, None);
     assert_eq!(
         base.build_badges,
         [
-            ("Episode One", "2,7\u{a0}ГБ".to_owned()),
+            ("Episode One", "2,0\u{a0}ГБ".to_owned()),
             ("Episode Two", "2,7\u{a0}ГБ".to_owned())
         ]
     );
@@ -876,6 +911,19 @@ fn a_selected_episode_swaps_only_the_play_button() {
         [("Episode Two", "716.8\u{a0}MB".to_owned())]
     );
 
+    // Скачан, а в канале новее: «Обновить», нажатие — тот же канал установки эпизода.
+    let outdated = json!({"ep1": {"installed": true, "size": 2.0 * gb, "update": true}});
+    let one = ghosting_view(
+        "Episode One",
+        &ghosting("ready", ready.clone(), outdated),
+        Language::Ru,
+    );
+    assert_eq!(
+        (one.button.state.as_str(), one.button.label.as_str()),
+        ("episode-update", "Обновить")
+    );
+    assert_eq!(one.button.pressed(), Some(INSTALL_EPISODE));
+
     // Скачан: «Играть» Ghosting, меню удаляет эпизод.
     let installed = json!({"ep1": {"installed": true, "size": 2.0 * gb}});
     let one = ghosting_view(
@@ -895,7 +943,17 @@ fn a_selected_episode_swaps_only_the_play_button() {
         Language::En,
     );
     assert_eq!(one.button.pressed(), Some("update"));
-    // Без размера хоть одного недостающего эпизода (манифеста нет) — бейджей нет.
+    // Без размера эпизода (манифеста нет) — бейджа нет у него и у тех, кому он нужен.
+    let unknown = json!({
+        "ep1": {"installed": false, "size": null},
+        "ep2": {"installed": false, "size": 0.7 * gb},
+    });
+    let base = ghosting_view(
+        "HL1 MOVEMENT",
+        &ghosting("ready", json!({"state": "ready"}), unknown),
+        Language::En,
+    );
+    assert!(base.build_badges.is_empty());
     let unknown = json!({
         "ep1": {"installed": false, "size": 2.0 * gb},
         "ep2": {"installed": false, "size": null},
@@ -905,7 +963,10 @@ fn a_selected_episode_swaps_only_the_play_button() {
         &ghosting("ready", json!({"state": "ready"}), unknown),
         Language::En,
     );
-    assert!(base.build_badges.is_empty());
+    assert_eq!(
+        base.build_badges,
+        [("Episode One", "2.0\u{a0}GB".to_owned())]
+    );
     // Без статуса эпизодов — тоже, а кнопка эпизода считает его нескачанным.
     let bare = ghosting(
         "ready",

@@ -1071,7 +1071,10 @@ impl ShellFlows {
                 });
             }
             "screenshots" => {
-                let run = self.run_menu_action("game-menu-open-screenshots", game_id, None);
+                // Выбран эпизод Ghosting — его папка скриншотов (episodic, ep2), а не HL2.
+                let mut args = vec![game_id];
+                args.extend(self.current_episode_id().map(|episode| json!(episode)));
+                let run = self.run_menu_action_with("game-menu-open-screenshots", args, None);
                 self.spawn(async move {
                     run.await;
                 });
@@ -1104,7 +1107,17 @@ impl ShellFlows {
         game_id: Value,
         success_key: Option<&'static str>,
     ) -> impl Future<Output = Answer> + 'static {
-        let reply = self.invoke(channel, vec![game_id]);
+        self.run_menu_action_with(channel, vec![game_id], success_key)
+    }
+
+    /// `run_menu_action` с несколькими аргументами канала.
+    fn run_menu_action_with(
+        &self,
+        channel: &str,
+        args: Vec<Value>,
+        success_key: Option<&'static str>,
+    ) -> impl Future<Output = Answer> + 'static {
+        let reply = self.invoke(channel, args);
         let this = self.clone();
         async move {
             let result = match reply.await {
@@ -1267,10 +1280,13 @@ impl ShellFlows {
         self.fire("game-episodes-status", Vec::new());
     }
 
-    /// `onInstallEpisode()`: «Скачать» / «Продолжить» эпизода — какой бы ни был выбран, качаются
-    /// оба: Episode Two main ставит вместе с недостающим Episode One.
+    /// `onInstallEpisode()`: «Скачать» / «Продолжить» эпизода — только выбранного (решение
+    /// владельца 20.11). Episode Two монтирует episodic\, без Episode One main ставит и его.
     pub fn on_install_episode(&self) {
-        let reply = self.invoke_or_null("game-episode-install", vec![json!("ep2")]);
+        let Some(episode) = self.current_episode_id() else {
+            return;
+        };
+        let reply = self.invoke_or_null("game-episode-install", vec![json!(episode)]);
         let this = self.clone();
         self.spawn(async move {
             let result = reply.await;

@@ -60,6 +60,9 @@ impl Drop for DirectWriteComponents {
 
 struct DirectWriteState {
     system_font_collection: IDWriteFontCollection1,
+    /// HLSR: коллекция получена через `GetSystemFontCollection` (а не из `Windows\Fonts`) и
+    /// повторный опрос с `checkForUpdates = true` ещё не отказывал.
+    can_refresh_system_fonts: bool,
     custom_font_collection: IDWriteFontCollection1,
     fonts: Vec<FontInfo>,
     font_to_font_id: HashMap<Font, FontId>,
@@ -73,13 +76,19 @@ struct DirectWriteState {
 
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
-        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        // HLSR: фабрика и системная коллекция с откатами (`checkForUpdates = false`, v0,
+        // `ISOLATED`, файлы `Windows\Fonts`) и контекстом каждого COM-шага в ошибке.
+        let (factory, system_font_collection, system_collection_from_api) =
+            init_factory_and_system_collection()?;
         // The `IDWriteInMemoryFontFileLoader` here is supported starting from
         // Windows 10 Creators Update, which consequently requires the entire
         // `DirectWriteTextSystem` to run on `win10 1703`+.
-        let in_memory_loader = unsafe { factory.CreateInMemoryFontFileLoader()? };
-        unsafe { factory.RegisterFontFileLoader(&in_memory_loader)? };
-        let builder = unsafe { factory.CreateFontSetBuilder()? };
+        let in_memory_loader = unsafe { factory.CreateInMemoryFontFileLoader() }
+            .context("CreateInMemoryFontFileLoader failed")?;
+        unsafe { factory.RegisterFontFileLoader(&in_memory_loader) }
+            .context("RegisterFontFileLoader failed")?;
+        let builder =
+            unsafe { factory.CreateFontSetBuilder() }.context("CreateFontSetBuilder failed")?;
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         unsafe { GetUserDefaultLocaleName(&mut locale) };
         let locale = HSTRING::from_wide(&locale);
@@ -97,28 +106,28 @@ impl DirectWriteTextSystem {
             system_subpixel_rendering,
         };
 
-        let system_font_collection = unsafe {
-            let mut result = None;
-            components
-                .factory
-                .GetSystemFontCollection(false, &mut result, true)?;
-            result.context("Failed to get system font collection")?
-        };
-        let custom_font_set = unsafe { components.builder.CreateFontSet()? };
+        let custom_font_set = unsafe { components.builder.CreateFontSet() }
+            .context("CreateFontSet (custom) failed")?;
         let custom_font_collection = unsafe {
             components
                 .factory
-                .CreateFontCollectionFromFontSet(&custom_font_set)?
+                .CreateFontCollectionFromFontSet(&custom_font_set)
+        }
+        .context("CreateFontCollectionFromFontSet (custom) failed")?;
+        let emoji_fallback = if system_collection_from_api {
+            shadowed_emoji_fallback(&components, &system_font_collection)
+                .context("Failed to prefer the system Segoe UI Emoji")
+                .log_err()
+                .flatten()
+        } else {
+            None
         };
-        let emoji_fallback = shadowed_emoji_fallback(&components, &system_font_collection)
-            .context("Failed to prefer the system Segoe UI Emoji")
-            .log_err()
-            .flatten();
 
         Ok(Self {
             components,
             state: RwLock::new(DirectWriteState {
                 system_font_collection,
+                can_refresh_system_fonts: system_collection_from_api,
                 custom_font_collection,
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
@@ -235,7 +244,7 @@ impl DirectWriteState {
         };
 
         let mut font_id = select_font(self, font);
-        if font_id.is_none() {
+        if font_id.is_none() && self.can_refresh_system_fonts {
             // try updating system fonts and reselect
             let mut collection = None;
             let font_collection_updated = unsafe {
@@ -245,8 +254,13 @@ impl DirectWriteState {
             }
             .log_err()
             .is_some();
-            if font_collection_updated && let Some(collection) = collection {
-                self.system_font_collection = collection;
+            if font_collection_updated {
+                if let Some(collection) = collection {
+                    self.system_font_collection = collection;
+                }
+            } else {
+                // HLSR: не повторять падающий опрос `checkForUpdates = true` на каждом чужом шрифте.
+                self.can_refresh_system_fonts = false;
             }
             font_id = select_font(self, font);
         };
@@ -2396,6 +2410,178 @@ impl IDWriteTextAnalysisSource_Impl for ProbeText_Impl {
     }
 }
 
+/// HLSR: создаёт фабрику DirectWrite и системную коллекцию шрифтов с откатами.
+/// На некоторых системах Windows `GetSystemFontCollection(..., checkForUpdates = true)` или
+/// `DWRITE_FACTORY_TYPE_SHARED` возвращают `0x800700EA` (`ERROR_MORE_DATA`, битый кэш `FontCache`
+/// или реестр шрифтов). Порядок попыток:
+/// 1. `SHARED` + `GetSystemFontCollection(..., checkForUpdates = false)` (v3 → v0, как в Chromium);
+/// 2. `ISOLATED` + `GetSystemFontCollection(..., checkForUpdates = false)` (v3 → v0, без `FontCache`);
+/// 3. коллекция напрямую из файлов `%SystemRoot%\Fonts` (без `FontCache` и реестра `Fonts`).
+/// Возвращает `(factory, system_font_collection, from_system_api)`.
+fn init_factory_and_system_collection() -> Result<(IDWriteFactory5, IDWriteFontCollection1, bool)> {
+    let shared_factory: Result<IDWriteFactory5> =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
+            .context("DWriteCreateFactory(SHARED) failed");
+    let shared_fallback = match shared_factory {
+        Ok(factory) => match unsafe { query_system_font_collection(&factory, "SHARED") } {
+            Ok(collection) => return Ok((factory, collection, true)),
+            Err(error) => {
+                log::warn!(
+                    "DirectWrite SHARED system font collection failed: {error:#}; trying ISOLATED factory"
+                );
+                Some(factory)
+            }
+        },
+        Err(error) => {
+            log::warn!("{error:#}; trying ISOLATED factory");
+            None
+        }
+    };
+
+    let isolated_factory: Result<IDWriteFactory5> =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED) }
+            .context("DWriteCreateFactory(ISOLATED) failed");
+    let factory = match isolated_factory {
+        Ok(factory) => match unsafe { query_system_font_collection(&factory, "ISOLATED") } {
+            Ok(collection) => return Ok((factory, collection, true)),
+            Err(error) => {
+                log::warn!(
+                    "DirectWrite ISOLATED system font collection failed: {error:#}; falling back to Windows\\Fonts"
+                );
+                factory
+            }
+        },
+        Err(isolated_error) => {
+            if let Some(shared) = shared_fallback {
+                log::warn!(
+                    "{isolated_error:#}; keeping SHARED factory and falling back to Windows\\Fonts"
+                );
+                shared
+            } else {
+                return Err(isolated_error);
+            }
+        }
+    };
+
+    let collection = fallback_system_font_collection(&factory)
+        .context("Failed to build fallback font collection from Windows\\Fonts")?;
+    Ok((factory, collection, false))
+}
+
+/// HLSR: `IDWriteFactory3::GetSystemFontCollection(false, ..., false)`, при ошибке — базовый
+/// `IDWriteFactory::GetSystemFontCollection(..., false)` (точка входа v0, как в Chromium).
+unsafe fn query_system_font_collection(
+    factory: &IDWriteFactory5,
+    factory_kind: &str,
+) -> Result<IDWriteFontCollection1> {
+    let mut result = None;
+    let v3_error = match unsafe { factory.GetSystemFontCollection(false, &mut result, false) } {
+        Ok(()) => {
+            return result.context("IDWriteFactory3::GetSystemFontCollection returned null");
+        }
+        Err(error) => error,
+    };
+    log::warn!(
+        "DirectWrite IDWriteFactory3::GetSystemFontCollection({factory_kind}, checkForUpdates=false) failed: {v3_error:#}; trying IDWriteFactory::GetSystemFontCollection"
+    );
+    let base: IDWriteFactory = factory
+        .cast()
+        .context("Failed to cast IDWriteFactory5 to IDWriteFactory")?;
+    let mut legacy = None;
+    unsafe { base.GetSystemFontCollection(&mut legacy, false) }.with_context(|| {
+        format!(
+            "IDWriteFactory::GetSystemFontCollection({factory_kind}) failed (after {v3_error:#})"
+        )
+    })?;
+    legacy
+        .context("IDWriteFactory::GetSystemFontCollection returned null")?
+        .cast::<IDWriteFontCollection1>()
+        .context("Failed to cast IDWriteFontCollection to IDWriteFontCollection1")
+}
+
+/// HLSR: базовые файлы шрифтов Windows для последнего отката, если `GetSystemFontCollection`
+/// отказал и в `SHARED`, и в `ISOLATED`. Хватает для стека отката GPUI (`Segoe UI`, `Arial`),
+/// окна апдейтера (`Segoe UI Variable Text`, `Consolas`) и эмодзи/символов.
+const FALLBACK_SYSTEM_FONTS: &[&str] = &[
+    "segoeui.ttf",
+    "segoeuib.ttf",
+    "segoeuii.ttf",
+    "segoeuiz.ttf",
+    "segoeuil.ttf",
+    "segoeuisl.ttf",
+    "seguisb.ttf",
+    "seguisbi.ttf",
+    "seguili.ttf",
+    "seguisli.ttf",
+    "seguibl.ttf",
+    "seguibli.ttf",
+    "SegUIVar.ttf",
+    "seguiemj.ttf",
+    "seguisym.ttf",
+    "consola.ttf",
+    "consolab.ttf",
+    "consolai.ttf",
+    "consolaz.ttf",
+    "arial.ttf",
+    "arialbd.ttf",
+    "ariali.ttf",
+    "arialbi.ttf",
+    "tahoma.ttf",
+    "tahomabd.ttf",
+];
+
+/// HLSR: каталог `%SystemRoot%\Fonts` через `GetSystemWindowsDirectoryW` (с откатом на переменные
+/// окружения и `C:\Windows`).
+fn windows_fonts_dir() -> std::path::PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let len = unsafe { GetSystemWindowsDirectoryW(None) } as usize;
+    if len > 0 {
+        let mut buf = vec![0u16; len];
+        let written = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+        if written > 0 && written < buf.len() {
+            return std::path::PathBuf::from(OsString::from_wide(&buf[..written])).join("Fonts");
+        }
+    }
+    std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts")
+}
+
+/// HLSR: собирает `IDWriteFontCollection1` напрямую из файлов `%SystemRoot%\Fonts` в обход
+/// `GetSystemFontCollection`, `FontCache` и ветки реестра `Fonts`.
+fn fallback_system_font_collection(factory: &IDWriteFactory5) -> Result<IDWriteFontCollection1> {
+    let builder = unsafe { factory.CreateFontSetBuilder() }
+        .context("CreateFontSetBuilder (fallback) failed")?;
+    let fonts_dir = windows_fonts_dir();
+    let mut added = 0usize;
+    for file_name in FALLBACK_SYSTEM_FONTS {
+        let path = fonts_dir.join(file_name);
+        if !path.is_file() {
+            continue;
+        }
+        let wide = HSTRING::from(path.as_os_str());
+        let Ok(font_file) = (unsafe { factory.CreateFontFileReference(&wide, None) }) else {
+            continue;
+        };
+        if unsafe { builder.AddFontFile(&font_file) }.is_ok() {
+            added += 1;
+        }
+    }
+    let set = unsafe { builder.CreateFontSet() }.context("CreateFontSet (fallback) failed")?;
+    let collection = unsafe { factory.CreateFontCollectionFromFontSet(&set) }
+        .context("CreateFontCollectionFromFontSet (fallback) failed")?;
+    log::warn!(
+        "DirectWrite fallback system font collection built from {}: {added} files loaded",
+        fonts_dir.display()
+    );
+    Ok(collection)
+}
+
 const DEFAULT_LOCALE_NAME: PCWSTR = windows::core::w!("en-US");
 
 fn is_line_separator(character: char) -> bool {
@@ -2804,6 +2990,25 @@ mod tests {
             assert!(map(&system_fallback)?.Equals(&user).as_bool());
             assert!(map(&fallback)?.Equals(&machine).as_bool());
         }
+        Ok(())
+    }
+
+    /// HLSR: откат `fallback_system_font_collection` собирает рабочую коллекцию из `%SystemRoot%\Fonts`
+    /// с базовыми системными шрифтами (`Segoe UI`) в обход `GetSystemFontCollection`.
+    #[test]
+    fn fallback_font_collection_loads_windows_fonts() -> Result<()> {
+        use super::{fallback_system_font_collection, get_font_names_from_collection};
+        use windows::Win32::Graphics::DirectWrite::*;
+        use windows::core::HSTRING;
+
+        let factory: IDWriteFactory5 =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)? };
+        let collection = fallback_system_font_collection(&factory)?;
+        let names = get_font_names_from_collection(&collection, &HSTRING::from("en-US"));
+        assert!(
+            names.iter().any(|name| name == "Segoe UI"),
+            "в откатной коллекции из Windows\\Fonts нет Segoe UI: {names:?}"
+        );
         Ok(())
     }
 

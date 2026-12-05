@@ -490,9 +490,10 @@ fn ghosting_stock_autoexec_is_replaced_by_the_launchers_standard_one_own_is_not(
 }
 
 #[test]
-fn ghosting_save_deletion_goes_through_save_slash_on_linux_the_old_bind_in_autoexec_is_replaced() {
+fn ghosting_save_deletion_goes_through_save_a_slash_b_on_linux_old_binds_in_autoexec_are_replaced()
+{
     let expected = ghosting_save_deletion(Platform::Linux);
-    assert_eq!(expected, "save /; reload");
+    assert_eq!(expected, "save a/b; reload");
     assert!(
         catalog_for("ghosting-renewed", Platform::Linux)
             .unwrap()
@@ -507,21 +508,25 @@ fn ghosting_save_deletion_goes_through_save_slash_on_linux_the_old_bind_in_autoe
             .contains(&format!("bind h \"{expected}\"\r\n"))
     );
 
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("ghostingmod/cfg/autoexec.cfg");
-    let own = "fps_max 999\r\n\tbind h \"save :; reload\"\r\nbind j \"save :; reload; echo 1\"\r\nexec hlsr-personalization.cfg\r\n";
-    write(&file, own);
-    assert!(!gp::ensure_default_autoexec(root.path(), Platform::Win32).unwrap());
-    assert_eq!(read(&file), own, "под Windows файл не меняется");
-    assert!(!gp::ensure_default_autoexec(root.path(), Platform::Linux).unwrap());
-    assert_eq!(
-        read(&file),
-        own.replace(
-            "\tbind h \"save :; reload\"",
-            &format!("\tbind h \"{expected}\"")
-        ),
-        "меняется только бинд лаунчера, отступы и окончания строк те же"
-    );
+    for old in ["save :; reload", "save /; reload"] {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("ghostingmod/cfg/autoexec.cfg");
+        let own = format!(
+            "fps_max 999\r\n\tbind h \"{old}\"\r\nbind j \"{old}; echo 1\"\r\nexec hlsr-personalization.cfg\r\n"
+        );
+        write(&file, &own);
+        assert!(!gp::ensure_default_autoexec(root.path(), Platform::Win32).unwrap());
+        assert_eq!(read(&file), own, "под Windows файл не меняется");
+        assert!(!gp::ensure_default_autoexec(root.path(), Platform::Linux).unwrap());
+        assert_eq!(
+            read(&file),
+            own.replace(
+                &format!("\tbind h \"{old}\""),
+                &format!("\tbind h \"{expected}\"")
+            ),
+            "меняется только бинд лаунчера ({old}), отступы и окончания строк те же"
+        );
+    }
 }
 
 #[test]

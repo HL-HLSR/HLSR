@@ -20,7 +20,9 @@ use game_state::GameState;
 use hlsr_core::logger::{Logger, TracingLogger};
 use hlsr_delivery::ports::{ChatBridge, ChatConsumer, ChatMessage};
 use hlsr_delivery::timing::{Clock, system_clock};
-use presence_bridge_server::{Handlers, Limits, PresenceBridgeServer, ServerOptions};
+use presence_bridge_server::{
+    EpisodeSwitchHandler, Handlers, Limits, PresenceBridgeServer, ReadyHandler, ServerOptions,
+};
 use protocol::StateMessage;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -36,6 +38,10 @@ pub struct BridgeOptions {
     /// Часы (`now`), мс.
     pub now: Option<Clock>,
     pub on_presence: Option<PresenceHandler>,
+    /// Вызывается сразу после рукопожатия игры (`hello`).
+    pub on_game_ready: Option<ReadyHandler>,
+    /// Запрос игры на переключение эпизода (`"hl2" | "ep1" | "ep2"`).
+    pub on_episode_switch: Option<EpisodeSwitchHandler>,
     /// Канал прошлого запуска (`presence-endpoint.json`): токен, имя канала и порт.
     pub token: Option<String>,
     pub pipe_name: Option<String>,
@@ -56,6 +62,7 @@ pub struct GamePresenceBridge {
     log: Arc<dyn Logger>,
     now: Clock,
     on_presence: PresenceHandler,
+    on_game_ready: Option<ReadyHandler>,
     server: PresenceBridgeServer,
     inner: Mutex<Inner>,
     chat_consumers: Mutex<Vec<Arc<dyn ChatConsumer>>>,
@@ -111,6 +118,7 @@ impl GamePresenceBridge {
                     on_game_gone: Some(on_game_gone),
                     on_game_ready: Some(on_game_ready),
                     on_chat: Some(on_chat),
+                    on_episode_switch: options.on_episode_switch,
                 }),
                 runtime: options.runtime,
             });
@@ -118,6 +126,7 @@ impl GamePresenceBridge {
                 log,
                 now,
                 on_presence: options.on_presence.unwrap_or_else(|| Arc::new(|_| {})),
+                on_game_ready: options.on_game_ready,
                 server,
                 inner: Mutex::new(Inner {
                     state: GameState::empty(),
@@ -167,6 +176,12 @@ impl GamePresenceBridge {
             "потребитель чата не смог поздороваться",
             |consumer| consumer.handle_ready(),
         );
+        if let Some(handler) = &self.on_game_ready
+            && let Err(error) = hlsr_core::tasks::catch_panic(|| handler())
+        {
+            self.log
+                .warn(&format!("[game-presence] on_game_ready упал: {error}"));
+        }
     }
 
     /// `forgetConsumers()`: игра ушла — потребители забывают подписки и эмоуты.
@@ -287,6 +302,16 @@ impl GamePresenceBridge {
     /// `setDiscordConnected(connected)`: сообщить игре, подключён ли Discord.
     pub fn set_discord_connected(&self, connected: bool) -> bool {
         self.server.set_discord_connected(connected)
+    }
+
+    /// Сообщить игре статус установленных эпизодов Ghosting и возможность переключения.
+    pub fn send_episodes(&self, ep1: bool, ep2: bool, can_switch: bool) -> bool {
+        self.server.send_episodes(ep1, ep2, can_switch)
+    }
+
+    /// Подтвердить игре принятие запроса переключения эпизода.
+    pub fn send_episode_switching(&self, target: &str) -> bool {
+        self.server.send_episode_switching(target)
     }
 
     /// `diagnostics()`: `{listening, connected, rejected, lifecycle, hasMap}`.

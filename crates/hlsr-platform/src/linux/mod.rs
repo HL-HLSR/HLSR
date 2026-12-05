@@ -3,6 +3,7 @@
 
 pub mod abort;
 pub mod launch_service;
+pub mod livesplit_capture;
 pub mod path_case;
 pub mod prefix_command;
 pub mod presence_relay;

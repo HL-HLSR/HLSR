@@ -12,6 +12,7 @@
 
 use hlsr_core::json_text::parse_js_json;
 use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Вшитый JSON: текст и разобранное значение (разбирается один раз).
@@ -574,7 +575,10 @@ const HL2_LAUNCH: LaunchConfig = LaunchConfig {
     owns_steam_app_id_file: true,
     steam_app_id_file_text: None,
     presence_bridge: None,
-    steam_bridge: None,
+    // Linux: все сборки HL2 идут с -steam, а steam.dll (2707/4260) и steam_api.dll
+    // вызывают SteamAPI_Init() — без моста к Steam umu отключает lsteamclient и
+    // не копирует steamclient.dll в префикс, из-за чего игра падает с ошибкой Steam API.
+    steam_bridge: Some(true),
     vulkan: None,
 };
 
@@ -680,6 +684,48 @@ pub fn launch_config_of(game_id: &str) -> Option<&'static LaunchConfig> {
         .iter()
         .find(|(id, _)| *id == game_id)
         .map(|(_, config)| config)
+}
+
+/// Исполняемый файл нативной Linux-сборки Ghosting Mod Renewed.
+pub const GHOSTING_LINUX_EXECUTABLE: &str = "hl2_linux";
+
+/// Игры, которые на Linux запускаются нативно (без Proton/Wine).
+pub fn is_native_linux_game(game_id: &str) -> bool {
+    game_id == "ghosting-renewed"
+}
+
+/// Каталог нативной Linux-сборки игры: сначала сама папка установки (`<install>/hl2_linux`),
+/// затем соседняя `<install>-linux` (когда Windows- и Linux-сборки лежат рядом в библиотеке).
+pub fn native_linux_root(install_path: &Path) -> Option<PathBuf> {
+    if install_path.join(GHOSTING_LINUX_EXECUTABLE).exists() {
+        return Some(install_path.to_path_buf());
+    }
+    let name = install_path.file_name()?.to_str()?;
+    if name.ends_with("-linux") {
+        return None;
+    }
+    let sibling = install_path.with_file_name(format!("{name}-linux"));
+    sibling
+        .join(GHOSTING_LINUX_EXECUTABLE)
+        .exists()
+        .then_some(sibling)
+}
+
+/// Эффективный каталог пользовательских данных игры (конфиги, записи, демки, скриншоты, моды):
+/// на Linux для нативных игр (`ghosting-renewed`) — папка Linux-сборки (`<install>-linux`),
+/// если она установлена рядом; иначе исходный `install_path`.
+pub fn effective_game_root(
+    game_id: &str,
+    install_path: &Path,
+    platform: hlsr_core::js::Platform,
+) -> PathBuf {
+    if platform == hlsr_core::js::Platform::Linux
+        && is_native_linux_game(game_id)
+        && let Some(linux_root) = native_linux_root(install_path)
+    {
+        return linux_root;
+    }
+    install_path.to_path_buf()
 }
 
 /// `OWNED_APP_TITLES`.

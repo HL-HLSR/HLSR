@@ -94,7 +94,14 @@ impl GameDeliveryService {
         }
         match self.install_service.read_installed(game_id) {
             Ok(Some(installed)) => {
-                episodes::return_pending(&install_path_of(&installed), &*self.logger, ids)
+                let root = install_path_of(&installed);
+                episodes::return_pending(&root, &*self.logger, ids);
+                #[cfg(target_os = "linux")]
+                if let Some(linux_root) = crate::manifests::native_linux_root(&root)
+                    && linux_root != root
+                {
+                    episodes::return_pending(&linux_root, &*self.logger, ids);
+                }
             }
             Ok(None) => {}
             Err(error) => self.logger.warn(&format!(
@@ -234,6 +241,15 @@ impl GameDeliveryService {
                 });
                 entry["size"] = size;
                 entry["paused"] = json!(paused.get(id.as_str()).is_some_and(|bytes| *bytes > 0));
+                // Манифест предлагает версию новее установленной — кнопка «Обновить» эпизода.
+                let offered = manifests
+                    .get(&id)
+                    .and_then(|cached| cached["manifest"]["version"].as_str());
+                let update = matches!(
+                    (entry["version"].as_str(), offered),
+                    (Some(have), Some(offered)) if semver::lt(have, offered)
+                );
+                entry["update"] = json!(update);
                 (id, entry)
             })
             .collect();
@@ -519,6 +535,9 @@ impl GameDeliveryService {
         let result = (|| -> Result<Value, Failure> {
             self.assert_game_not_running(GAME_ID)?;
             let install_path = install_path_of(&self.installed_of(GAME_ID)?);
+            #[cfg(target_os = "linux")]
+            let linux_root = crate::manifests::native_linux_root(&install_path)
+                .filter(|root| root != &install_path);
             for each in episodes::dependents_of(id).into_iter().chain([id]) {
                 if let Err(error) = episodes::sync_config_back(&install_path, each) {
                     self.logger.warn(&format!(
@@ -526,9 +545,28 @@ impl GameDeliveryService {
                         message_of(&error)
                     ));
                 }
+                #[cfg(target_os = "linux")]
+                if let Some(linux_root) = &linux_root
+                    && let Err(error) = episodes::sync_config_back(linux_root, each)
+                {
+                    self.logger.warn(&format!(
+                        "[game-delivery] config.cfg эпизода {each} (Linux) не вернулся: {}",
+                        message_of(&error)
+                    ));
+                }
                 self.discard_stale_episode_archives(each, None);
             }
             let removed = episodes::remove(&install_path, id)?;
+            #[cfg(target_os = "linux")]
+            if let Some(linux_root) = &linux_root {
+                for each in episodes::dependents_of(id).into_iter().chain([id]) {
+                    if let Ok(ep) = episodes::episode_of(each) {
+                        let ep_dir = linux_root.join(ep.dir);
+                        let _ = std::fs::remove_file(ep_dir.join(episodes::MARKER));
+                        let _ = std::fs::remove_file(ep_dir.join("gameinfo.txt"));
+                    }
+                }
+            }
             let shown = if removed.is_empty() {
                 "—".to_owned()
             } else {

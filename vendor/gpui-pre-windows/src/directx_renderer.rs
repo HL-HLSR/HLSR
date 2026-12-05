@@ -1193,15 +1193,39 @@ impl DirectXRenderer {
 
     pub(crate) fn get_font_info() -> &'static FontInfo {
         static CACHED_FONT_INFO: OnceLock<FontInfo> = OnceLock::new();
-        CACHED_FONT_INFO.get_or_init(|| unsafe {
-            let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
-            let render_params: IDWriteRenderingParams1 =
-                factory.CreateRenderingParams().unwrap().cast().unwrap();
-            FontInfo {
-                gamma_ratios: gpui::get_gamma_correction_ratios(render_params.GetGamma()),
-                grayscale_enhanced_contrast: render_params.GetGrayscaleEnhancedContrast(),
-                subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
-                is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
+        CACHED_FONT_INFO.get_or_init(|| {
+            // HLSR: если SHARED-фабрика DirectWrite или CreateRenderingParams отказали — пробуем
+            // ISOLATED, иначе берём стандартные значения DirectWrite без паники.
+            let params = (|| -> Result<IDWriteRenderingParams1> {
+                unsafe {
+                    let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                        .or_else(|error| {
+                            log::warn!(
+                                "DirectWrite get_font_info: SHARED factory failed ({error:#}); trying ISOLATED"
+                            );
+                            DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)
+                        })?;
+                    Ok(factory.CreateRenderingParams()?.cast()?)
+                }
+            })();
+            match params {
+                Ok(render_params) => unsafe {
+                    FontInfo {
+                        gamma_ratios: gpui::get_gamma_correction_ratios(render_params.GetGamma()),
+                        grayscale_enhanced_contrast: render_params.GetGrayscaleEnhancedContrast(),
+                        subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
+                        is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
+                    }
+                },
+                Err(error) => {
+                    log::warn!("DirectWrite get_font_info failed ({error:#}); using defaults");
+                    FontInfo {
+                        gamma_ratios: gpui::get_gamma_correction_ratios(1.8),
+                        grayscale_enhanced_contrast: 1.0,
+                        subpixel_enhanced_contrast: 0.5,
+                        is_bgr: false,
+                    }
+                }
             }
         })
     }

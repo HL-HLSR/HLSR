@@ -17,6 +17,7 @@ use hlsr_delivery::atomic::write_json_atomic;
 use hlsr_delivery::episodes;
 use hlsr_delivery::errors::{Code, DeliveryError, Failure};
 use hlsr_delivery::file_ops::hex;
+use hlsr_delivery::manifests;
 use hlsr_delivery::paths::{assert_inside_with, is_game_id};
 use hlsr_delivery::ports::{Logger, ProcessProbe, ProcessStopper, TracingLogger};
 use hlsr_delivery::providers::BoxFuture;
@@ -254,6 +255,7 @@ struct Inner {
     stop_timeout_ms: i64,
     poll_interval_ms: u64,
     clock: Clock,
+    platform: Platform,
     path: NodePath,
     launcher_pid: u32,
     runtime: Option<tokio::runtime::Handle>,
@@ -344,6 +346,7 @@ impl GameProcessService {
                 stop_timeout_ms: options.stop_timeout_ms.unwrap_or(STOP_TIMEOUT_MS),
                 poll_interval_ms: options.poll_interval_ms.unwrap_or(POLL_INTERVAL_MS),
                 clock: options.clock.unwrap_or_else(system_clock),
+                platform,
                 path: crate::process_inspect::node_path(platform),
                 launcher_pid: options.launcher_pid.unwrap_or_else(std::process::id),
                 runtime: options.runtime,
@@ -743,6 +746,41 @@ impl Inner {
         payload
     }
 
+    /// Разрешает исполняемый файл внутри `install_path`, а на Linux для нативных игр
+    /// (`ghosting-renewed`) — также внутри соседней папки `<install_path>-linux`.
+    fn assert_executable_inside(
+        &self,
+        game_id: &str,
+        install_path: &str,
+        executable: &str,
+    ) -> Result<String, DeliveryError> {
+        let primary = assert_inside_with(
+            &self.path,
+            install_path,
+            executable,
+            Some("Исполняемый файл игры"),
+        );
+        if primary.is_ok()
+            || self.platform != Platform::Linux
+            || !manifests::is_native_linux_game(game_id)
+        {
+            return primary;
+        }
+        let resolved = self.path.resolve(&[install_path]);
+        let base = resolved.trim_end_matches('/');
+        if base.is_empty() || base.ends_with("-linux") {
+            return primary;
+        }
+        let sibling = format!("{base}-linux");
+        assert_inside_with(
+            &self.path,
+            &sibling,
+            executable,
+            Some("Исполняемый файл игры"),
+        )
+        .or(primary)
+    }
+
     // ------------------------------------------------------------ регистрация
 
     fn register_started_process(
@@ -783,12 +821,7 @@ impl Inner {
             ));
         };
 
-        let executable_path = assert_inside_with(
-            &self.path,
-            install_path,
-            executable,
-            Some("Исполняемый файл игры"),
-        )?;
+        let executable_path = self.assert_executable_inside(game_id, install_path, executable)?;
 
         {
             let mut locked = self.lock();
@@ -1356,13 +1389,9 @@ impl Inner {
             return false;
         }
         let install = self.path.join(&[&self.games_dir, &game_id]);
-        if assert_inside_with(
-            &self.path,
-            &install,
-            actual_path,
-            Some("Исполняемый файл игры"),
-        )
-        .is_err()
+        if self
+            .assert_executable_inside(&game_id, &install, actual_path)
+            .is_err()
         {
             return false;
         }

@@ -132,9 +132,7 @@ pub fn status(install_path: Option<&Path>) -> Map<String, Value> {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 })
-                .filter(|_| {
-                    install_path.is_some_and(|root| has_gameinfo(&root.join(episode.dir)))
-                });
+                .filter(|_| install_path.is_some_and(|root| has_gameinfo(&root.join(episode.dir))));
             (
                 episode.id.to_owned(),
                 json!({ "installed": version.is_some(), "version": version }),
@@ -241,6 +239,14 @@ pub fn sync_config_in(
         ghosting_stock.map(|names| names.iter().map(|name| name.to_lowercase()).collect());
     let from = install_path.join(GHOSTING_CFG[0]).join(GHOSTING_CFG[1]);
     let to = episode_dir.join("cfg");
+    // Свои cfg эпизода из его архива (маркер, `stockCfg`): их не перезаписывать.
+    let own: Vec<String> = read_json_safe(&episode_dir.join(MARKER))
+        .get("stockCfg")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_lowercase))
+        .collect();
     let names: Vec<String> = match hlsr_core::js::fs::read_dir(&from) {
         Ok(entries) => entries
             .into_iter()
@@ -250,13 +256,16 @@ pub fn sync_config_in(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(RawError::fs(&error, "scandir", &from).into()),
     };
+    remove_copied_chapters(&from, &names, &to, &own);
     let copied: Vec<String> = names
         .into_iter()
         .filter(|name| {
             let lower = name.to_lowercase();
             lower.ends_with(".cfg")
                 && (PLAYER_FILES.contains(&lower.as_str())
-                    || stock.as_ref().is_some_and(|stock| !stock.contains(&lower)))
+                    || (!is_game_cfg(&lower)
+                        && !own.contains(&lower)
+                        && stock.as_ref().is_some_and(|stock| !stock.contains(&lower))))
         })
         .collect();
     node_fs::mkdir_recursive(&to)?;
@@ -280,6 +289,63 @@ pub fn sync_config_in(
         copied,
         config_sha256,
     })
+}
+
+/// Игровые cfg HL2 из ghostingmod\cfg — главы «Новой игры» и сложность: у эпизода свои. Одного
+/// `ghosting_stock` мало: в files.json сборки Ghosting папки cfg нет (это сохраняемый путь), и до
+/// 24.11 главы HL2 уходили в эпизод («Новая игра» эпизода запускала d1_trainstation_01).
+fn is_game_cfg(lower: &str) -> bool {
+    is_chapter_cfg(lower)
+        || matches!(
+            lower,
+            "skill.cfg"
+                | "skill1.cfg"
+                | "skill2.cfg"
+                | "skill3.cfg"
+                | "skill_episodic.cfg"
+                | "skill_manifest.cfg"
+        )
+}
+
+/// `chapter<число>[буква].cfg` — глава «Новой игры» (chapter9a.cfg у HL2).
+fn is_chapter_cfg(lower: &str) -> bool {
+    let Some(rest) = lower
+        .strip_prefix("chapter")
+        .and_then(|rest| rest.strip_suffix(".cfg"))
+    else {
+        return false;
+    };
+    let digits = rest.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && rest.len() - digits.len() <= 1
+}
+
+/// Убрать главы HL2, которые прежний лаунчер скопировал в cfg эпизода: не свои для эпизода и
+/// байт в байт как в ghostingmod\cfg (имена сравниваются без регистра — на Linux он различается).
+/// Свои главы, затёртые так же, вернёт обновление эпизода. Не вышло удалить — не беда: запуск
+/// важнее, попробуем в следующий раз.
+fn remove_copied_chapters(from: &Path, from_names: &[String], to: &Path, own: &[String]) {
+    let Ok(entries) = hlsr_core::js::fs::read_dir(to) else {
+        return;
+    };
+    for entry in entries {
+        let lower = entry.name.to_lowercase();
+        if !entry.file_type.is_file() || !is_chapter_cfg(&lower) || own.contains(&lower) {
+            continue;
+        }
+        let Some(source) = from_names.iter().find(|name| name.to_lowercase() == lower) else {
+            continue;
+        };
+        let target = to.join(&entry.name);
+        if let (Ok(ours), Ok(hl2)) = (
+            node_fs::read_bytes(&target),
+            node_fs::read_bytes(&from.join(source)),
+        ) && ours == hl2
+        {
+            let _ = std::fs::remove_file(&target);
+        }
+    }
 }
 
 /// Итог `syncConfigBack`.

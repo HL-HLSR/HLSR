@@ -173,6 +173,44 @@ pub type PackApplier =
 /// `extraEnvProvider()`: окружение моста presence лаунчера (`HLSR_*`).
 pub type ExtraEnvProvider = Arc<dyn Fn() -> Option<Env> + Send + Sync>;
 
+/// `enforceSteamAppIdFile(installPath, config)` обоих `LaunchService`: файл `steam_appid.txt`
+/// приводится к AppID игры (движок переписывает его значением из `gameinfo.txt` мода, а архивы
+/// сборок вроде `hl2-2707` могут содержать чужой AppID вроде `340` от Lost Coast).
+pub(crate) fn enforce_steam_app_id_file(
+    path: &NodePath,
+    logger: &dyn Logger,
+    install_path: &str,
+    config: &LaunchConfig,
+) -> Result<(), DeliveryError> {
+    let joined = path.join(&[install_path, "steam_appid.txt"]);
+    let file = assert_inside_with(path, install_path, &joined, Some("steam_appid.txt"))?;
+    let expected = config
+        .steam_app_id_file_text
+        .map_or_else(|| format!("{}\n", config.steam_app_id), str::to_owned);
+    let current = node_fs::read_text(Path::new(&file), Encoding::Utf8).ok();
+    if current
+        .as_deref()
+        .is_some_and(|current| normalize_app_id_text(current) == config.steam_app_id.to_string())
+    {
+        return Ok(());
+    }
+    if let Err(error) = node_fs::write_bytes(Path::new(&file), expected.as_bytes()) {
+        return Err(DeliveryError::new(
+            Code::SteamAppIdMismatch,
+            format!("Не удалось записать steam_appid.txt: {}", error.message),
+        )
+        .with_details(json!({"file": file})));
+    }
+    let was = current
+        .map(|current| format!(" (было \"{}\")", normalize_app_id_text(&current)))
+        .unwrap_or_default();
+    logger.info(&format!(
+        "[launch] steam_appid.txt приведён к {}{was}",
+        config.steam_app_id
+    ));
+    Ok(())
+}
+
 /// `prepareConfigs(gameId, installed, config, settings)` обоих `LaunchService`: файл игрока на
 /// запуске не переписывается — только переход с 0.4.8 или создание отсутствующего
 /// (`default_configs::prepare_for_launch`). Сбой игру не останавливает.
@@ -892,31 +930,7 @@ impl LaunchService {
         install_path: &str,
         config: &LaunchConfig,
     ) -> Result<(), DeliveryError> {
-        let file = self.app_id_file(install_path)?;
-        let expected = config
-            .steam_app_id_file_text
-            .map_or_else(|| format!("{}\n", config.steam_app_id), str::to_owned);
-        let current = node_fs::read_text(Path::new(&file), Encoding::Utf8).ok();
-        if current.as_deref().is_some_and(|current| {
-            normalize_app_id_text(current) == config.steam_app_id.to_string()
-        }) {
-            return Ok(());
-        }
-        if let Err(error) = node_fs::write_bytes(Path::new(&file), expected.as_bytes()) {
-            return Err(DeliveryError::new(
-                Code::SteamAppIdMismatch,
-                format!("Не удалось записать steam_appid.txt: {}", error.message),
-            )
-            .with_details(json!({"file": file})));
-        }
-        let was = current
-            .map(|current| format!(" (было \"{}\")", normalize_app_id_text(&current)))
-            .unwrap_or_default();
-        self.logger().info(&format!(
-            "[launch] steam_appid.txt приведён к {}{was}",
-            config.steam_app_id
-        ));
-        Ok(())
+        enforce_steam_app_id_file(&self.inner.path, self.logger(), install_path, config)
     }
 
     /// `assertSteamAppIdFile(installPath, config)`: файл сборки объявляет AppID игры.

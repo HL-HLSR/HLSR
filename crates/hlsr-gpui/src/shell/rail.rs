@@ -740,6 +740,10 @@ impl Render for GameSidebar {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
+                                    // Запас слева под свечение точки онлайна (3σ = 4,5 px) съедается
+                                    // отрицательным полем, чтобы подпись осталась на том же x.
+                                    .ml(u(-6.))
+                                    .pl(u(6.))
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
@@ -1201,5 +1205,72 @@ mod tests {
         assert_eq!(grid_width(126.88), 128.);
         assert_eq!(grid_width(128.), 128.);
         assert_eq!(grid_width(128.1), 132.);
+    }
+
+    /// Свечение зелёной точки онлайна в выдвинутой колонке не режется слева маской `.overflow_hidden()`.
+    #[gpui::test]
+    fn expanded_rail_online_dot_glow_is_not_clipped_on_the_left(cx: &mut gpui::TestAppContext) {
+        use crate::app::LauncherRoot;
+        use hlsr_ui::fixtures::{FixtureServices, Scene, Variant};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        cx.update(crate::init);
+        let scene: Scene = serde_json::from_value(json!({
+            "id": "t", "route": "/launcher", "platform": "win32",
+            "window": {"width": 1600, "height": 900},
+            "themes": ["hlsr"], "languages": ["ru"], "scales": [1],
+            "now": "2026-11-17T12:00:00.000Z", "timezone": "UTC",
+            "prefs": {"railExpanded": true},
+            "store": {"settings": {"config": {"language": 1}}},
+            "invoke": {"public-online-get": {"status": "ok", "games": {"hl1-won": {"online": 7}}}}
+        }))
+        .unwrap();
+        let variant = Variant {
+            theme: "hlsr".into(),
+            lang: "ru".into(),
+            scale: 1.0,
+            zoom: None,
+            rail: Some("open".into()),
+        };
+        let fx = Arc::new(FixtureServices::new(&scene, &variant).unwrap());
+        let services: Services = fx;
+        let (_, cx) = cx.add_window_view(|_, cx| LauncherRoot::launcher(services, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            ShellContext::get(cx).expect("оболочка").nav.toggle_rail();
+        });
+        for _ in 0..50 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let online: Hsla = rgb(ONLINE).into();
+        cx.update(|window, _| {
+            let glow_shadows: Vec<_> = window
+                .painted_shadows()
+                .into_iter()
+                .filter(|s| {
+                    s.blur_radius.0 > 0.
+                        && (s.color.h - online.h).abs() < 0.01
+                        && (s.color.s - online.s).abs() < 0.01
+                        && (s.color.l - online.l).abs() < 0.01
+                        && s.color.a > 0.5
+                })
+                .collect();
+            assert!(
+                !glow_shadows.is_empty(),
+                "в выдвинутой колонке должна рисоваться тень-свечение точки онлайна"
+            );
+            for s in glow_shadows {
+                assert!(
+                    s.content_mask.bounds.left() <= s.bounds.left(),
+                    "свечение точки онлайна обрезано слева: mask_left={:?} > shadow_left={:?}",
+                    s.content_mask.bounds.left(),
+                    s.bounds.left(),
+                );
+            }
+        });
     }
 }

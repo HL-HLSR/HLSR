@@ -978,15 +978,15 @@ async fn install_with_1_0_6_cfgs_is_ready_with_soft_cfg_choices_not_repair() {
         ]
     );
 
-    // Пропавший файл сборки — по-прежнему повреждение.
+    // Пропавший файл сборки — по-прежнему повреждение, но играть можно: «Восстановить» —
+    // отдельная кнопка, главная остаётся «Играть».
     remove(&b.install_path, "bin/engine.dll");
     let damaged = b.service.verify_files(GAME).await.unwrap();
     assert!(!damaged.ok);
     assert_eq!(damaged.damaged, 1);
-    assert_eq!(
-        b.service.status_of(GAME)["mainButton"]["state"],
-        "repair-required"
-    );
+    let status = b.service.status_of(GAME);
+    assert_eq!(status["state"], "files-damaged");
+    assert_eq!(status["mainButton"]["state"], "ready");
 }
 
 #[cfg(windows)]

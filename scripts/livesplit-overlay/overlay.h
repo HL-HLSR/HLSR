@@ -546,20 +546,56 @@ static void attach_livesplit(void) {
   }
 }
 
+/* Путь к общему кадру нативного LiveSplitLinux (из HLSR_LIVESPLIT_NATIVE_FRAME
+ * или файла native-frame.path в папке данных оверлея). */
+static void load_native_frame_path(WCHAR *out, int capacity) {
+  out[0] = 0;
+  DWORD envLen = GetEnvironmentVariableW(L"HLSR_LIVESPLIT_NATIVE_FRAME", out, (DWORD)capacity);
+  if (envLen > 0 && envLen < (DWORD)capacity) return;
+  out[0] = 0;
+  WCHAR sidecar[MAX_PATH];
+  path_in_dir(sidecar, L"native-frame.path");
+  HANDLE file = CreateFileW(sidecar, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  if (file == INVALID_HANDLE_VALUE) return;
+  char text[MAX_PATH * 3];
+  DWORD size = 0;
+  BOOL ok = ReadFile(file, text, sizeof text - 1, &size, 0);
+  CloseHandle(file);
+  if (!ok) return;
+  while (size > 0 && (text[size - 1] == '\r' || text[size - 1] == '\n' || text[size - 1] == ' ')) size--;
+  if (size >= 3 && (BYTE)text[0] == 0xEF && (BYTE)text[1] == 0xBB && (BYTE)text[2] == 0xBF) {
+    for (DWORD i = 3; i < size; i++) text[i - 3] = text[i];
+    size -= 3;
+  }
+  if (!size) return;
+  int written = MultiByteToWideChar(CP_UTF8, 0, text, (int)size, out, capacity - 1);
+  if (written > 0) out[written] = 0;
+}
+
 static DWORD WINAPI worker(LPVOID unused) {
   (void)unused;
   Canvas canvas;
   ZeroMemory(&canvas, sizeof canvas);
   ShareView share = { 0, 0 };
+  NativeShareView nativeShare;
+  ZeroMemory(&nativeShare, sizeof nativeShare);
+  WCHAR nativePath[MAX_PATH];
+  nativePath[0] = 0;
   int wine = is_wine();
   HWND window = 0;
   int method = 0, shared = 0;
   DWORD lastSearch = 0, lastConfig = 0, lastHook = 0, lastAttach = 0;
+  DWORD lastNativeOpen = 0, lastNativeFrame = 0;
   DWORD *keyed = 0, *scaled = 0;
   int keyedCapacity = 0, scaledCapacity = 0;
   Resampler resampler;
   ZeroMemory(&resampler, sizeof resampler);
-  if (wine) log_line("Wine: кадр LiveSplit берётся из общей памяти");
+  if (wine) {
+    load_native_frame_path(nativePath, MAX_PATH);
+    log_line(nativePath[0]
+      ? "Wine: кадр LiveSplit берётся из общей памяти (Wine или LiveSplitLinux)"
+      : "Wine: кадр LiveSplit берётся из общей памяти");
+  }
 
   for (;;) {
     DWORD now = GetTickCount();
@@ -573,8 +609,16 @@ static DWORD WINAPI worker(LPVOID unused) {
 
     int captured = 0;
     if (wine) {
+      int fromNative = 0;
       captured = share_read(&share, &canvas, STALE_MS);
-      if (captured != shared) { shared = captured; log_line(captured ? "LiveSplit: кадры идут" : "LiveSplit: кадров нет"); }
+      if (!captured && nativePath[0]) {
+        captured = native_share_read(&nativeShare, nativePath, &canvas, STALE_MS, now, &lastNativeOpen, &lastNativeFrame);
+        fromNative = captured;
+      }
+      if (captured != shared) {
+        shared = captured;
+        log_line(captured ? (fromNative ? "LiveSplit (Linux): кадры идут" : "LiveSplit: кадры идут") : "LiveSplit: кадров нет");
+      }
       /* Кадров нет, а окно LiveSplit есть: DLL в нём ещё не внедрена. */
       if (!captured && now - lastAttach >= 5000 && find_livesplit()) { lastAttach = now; attach_livesplit(); }
     } else {

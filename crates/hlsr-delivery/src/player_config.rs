@@ -353,7 +353,18 @@ fn is_launcher_exec(line: &str) -> bool {
 /// `isStock(gameId, text)`: стоковый или шаблонный файл лаунчер вправе заменить; файл игрока —
 /// нет. `text` — как его даёт [`read`] (байты как latin1).
 pub fn is_stock(game_id: &str, text: &str, platform: Platform) -> bool {
-    if js::trim(text).is_empty() || text == to_file_text(game_id, &template(game_id, platform)) {
+    let current_template = to_file_text(game_id, &template(game_id, platform));
+    if js::trim(text).is_empty() || text == current_template {
+        return true;
+    }
+    if game_id == "ghosting-renewed"
+        && platform == Platform::Linux
+        && text
+            == current_template.replace(
+                "bind h \"save a/b; reload\"",
+                ghosting_personalization::LEGACY_LINUX_SAVE_DELETION_BIND,
+            )
+    {
         return true;
     }
     let normalized = text.replace("\r\n", "\n");
@@ -373,6 +384,18 @@ pub fn is_stock(game_id: &str, text: &str, platform: Platform) -> bool {
     if let Some(previous) = previous {
         let previous = to_file_text(game_id, &previous).replace("\r\n", "\n");
         if own == previous.trim_end_matches(js::is_whitespace) {
+            return true;
+        }
+        if game_id == "ghosting-renewed"
+            && platform == Platform::Linux
+            && own
+                == previous
+                    .replace(
+                        "bind h \"save a/b; reload\"",
+                        ghosting_personalization::LEGACY_LINUX_SAVE_DELETION_BIND,
+                    )
+                    .trim_end_matches(js::is_whitespace)
+        {
             return true;
         }
     }
@@ -396,6 +419,35 @@ pub struct Ensured {
 pub fn ensure(ctx: &Ctx) -> Result<Ensured, Error> {
     let current = read(ctx)?;
     if current.exists && !is_stock(ctx.game_id, &current.text, ctx.platform) {
+        if ctx.game_id == "ghosting-renewed" && ctx.platform == Platform::Linux {
+            let fixed = format!(
+                "bind h \"{}\"",
+                bind_presets::ghosting_save_deletion(Platform::Linux)
+            );
+            let mut changed = false;
+            let updated: String = current
+                .text
+                .split('\n')
+                .map(|line| {
+                    let trimmed = js::trim(line);
+                    if trimmed != ghosting_personalization::LEGACY_LINUX_SAVE_DELETION_BIND {
+                        return line.to_owned();
+                    }
+                    changed = true;
+                    let indent = &line[..line.find("bind").unwrap_or(0)];
+                    let cr = if line.ends_with('\r') { "\r" } else { "" };
+                    format!("{indent}{fixed}{cr}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if changed {
+                match write(ctx, &updated, Some(current.sha256.as_deref())) {
+                    Ok(_) => {}
+                    Err(error) if error.is("CONFIG_CHANGED") => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         return Ok(Ensured {
             file: current.file,
             created: false,

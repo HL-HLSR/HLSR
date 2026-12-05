@@ -490,10 +490,17 @@ impl LiveSplitOverlay {
             ));
         }
         std::fs::create_dir_all(&dir).map_err(|error| RawError::fs(&error, "mkdir", &dir))?;
-        // Под Wine прокси запускает помощник из папки данных.
+        // Под Wine прокси запускает помощник из папки данных и при отсутствии LiveSplit.exe
+        // читает кадр нативного LiveSplitLinux по пути из `native-frame.path`.
         if !self.windows() {
             self.sync_file(HELPER64, &dir)?;
             self.sync_file(SHARE_DLL, &dir)?;
+            let frame_path = crate::linux::livesplit_capture::native_frame_path(None);
+            let sidecar = dir.join(crate::linux::livesplit_capture::NATIVE_FRAME_SIDECAR);
+            let text = format!("{}\n", self.game_path(&frame_path));
+            if std::fs::read(&sidecar).ok().as_deref() != Some(text.as_bytes()) {
+                write_file_atomic(&sidecar, text.as_bytes())?;
+            }
         }
         write_file_atomic(
             &dir.join(CONFIG),
@@ -514,6 +521,35 @@ impl LiveSplitOverlay {
             placed,
             dll_override,
         }))
+    }
+
+    /// Готовит папку данных и `overlay.ini` для нативной Linux-игры (без Windows-прокси DLL и
+    /// без требований к Wine-помощникам в ресурсах). Если оверлей выключен, обновляет `overlay.ini`
+    /// (когда папка уже есть) и возвращает `None`.
+    pub fn prepare_native(
+        &self,
+        game_id: &str,
+        settings: &Value,
+    ) -> Result<Option<PathBuf>, RawError> {
+        let overlay = sanitize_overlay(overlay_of(settings));
+        let Some(dir) = self.dir_for(game_id) else {
+            return Ok(None);
+        };
+        if !overlay.enabled {
+            if dir.exists() {
+                write_file_atomic(
+                    &dir.join(CONFIG),
+                    self.ini_for(game_id, &overlay).as_bytes(),
+                )?;
+            }
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&dir).map_err(|error| RawError::fs(&error, "mkdir", &dir))?;
+        write_file_atomic(
+            &dir.join(CONFIG),
+            self.ini_for(game_id, &overlay).as_bytes(),
+        )?;
+        Ok(Some(dir))
     }
 
     /// `writeConfig(gameId, settings)`: настройки из окна персонализации. Если папка игры уже есть

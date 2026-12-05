@@ -99,8 +99,7 @@ impl LiveSplitOverlay {
             idle: false,
             subs: Vec::new(),
         };
-        this.capture(false, false, None, cx);
-        this.schedule(cx);
+        this.capture(false, false, Some(Self::schedule), cx);
         this
     }
 
@@ -117,10 +116,11 @@ impl LiveSplitOverlay {
         hlsr_ui::tr(self.language, key, args)
     }
 
-    /// `schedule()`: следующий тихий снимок через 2 с (под Proton — только кнопкой).
+    /// `schedule()`: следующий тихий снимок через 2 с (для Proton-LiveSplit — только кнопкой,
+    /// для Windows и нативного Linux LiveSplit — автоматически).
     fn schedule(&mut self, cx: &mut Context<Self>) {
         self.timer += 1;
-        if self.editor.linux {
+        if self.editor.linux && self.editor.is_proton_capture() {
             return;
         }
         let generation = self.timer;
@@ -199,6 +199,7 @@ impl LiveSplitOverlay {
             true,
             Some(|this, cx| {
                 this.flash += 1;
+                this.schedule(cx);
                 cx.notify();
             }),
             cx,
@@ -679,8 +680,7 @@ impl Render for LiveSplitOverlay {
         self.shown_at = Instant::now();
         if std::mem::take(&mut self.idle) {
             // Снова на экране (`watch active`): снимок сразу и таймер.
-            self.capture(false, false, None, cx);
-            self.schedule(cx);
+            self.capture(false, false, Some(Self::schedule), cx);
         }
         let theme = cx.global::<Theme>().clone();
         let overlay_value = self.editor.overlay().to_value();

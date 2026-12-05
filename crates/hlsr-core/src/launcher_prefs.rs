@@ -59,6 +59,18 @@ pub fn prefs_defaults() -> Value {
     })
 }
 
+/// Linux: LiveSplit запускается Windows-версией через Proton, а не нативной LiveSplit для Linux
+/// (`liveSplitProton`, раздел «Proton» настроек) — откат, если автосплиттер какой-то игры работает
+/// только под Proton. Нет файла или ключа — нативная (ключа нет в умолчаниях: их порядок и состав
+/// сверяются с 0.4.9).
+pub fn live_split_proton(data_dir: &std::path::Path) -> bool {
+    std::fs::read(data_dir.join(PREFS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|prefs| prefs.get("liveSplitProton").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// Чистка `load()` из `launcher-prefs.js`: не объект → `{}`; прежние ключи
 /// удаляются; `speedLimit` не из списка → 0; результат —
 /// `Object.assign({}, DEFAULTS, saved)`: сначала ключи умолчаний, затем прочие.

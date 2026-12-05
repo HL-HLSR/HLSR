@@ -1090,6 +1090,9 @@ pub(crate) struct PaintIndex {
     mouse_listeners_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
+    // HLSR: зоны управления окном (`WindowControlArea::Drag` → `HTCAPTION` на Windows)
+    // вставляются в `paint`, поэтому кэш видов (`Entity::cached`) обязан их повторять.
+    window_control_hitboxes_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
@@ -3254,6 +3257,12 @@ impl Window {
         self.rendered_frame.scene.underlines.clone()
     }
 
+    /// HLSR: тени сцены последнего кадра (для проверки обрезки свечения в тестах).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_shadows(&self) -> Vec<Shadow> {
+        self.rendered_frame.scene.shadows.clone()
+    }
+
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
@@ -3692,6 +3701,12 @@ impl Window {
     /// Floors the near edge and ceils the far edge, producing a strict superset of the raw region.
     #[inline]
     fn cover_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+        // HLSR: пустая рамка на дробной координате не должна раздуваться в полосу 1 dp
+        // (`floor`..`ceil` даёт 1 px, и обрезанный прокруткой `overflow_hidden` блок рисует
+        // полоску 1 px за краем области прокрутки — например, прогресс-бар достижений).
+        if bounds.is_empty() {
+            return Bounds::default();
+        }
         let scale_factor = self.scale_factor();
         let left = floor_to_device_pixel(bounds.left().0, scale_factor);
         let top = floor_to_device_pixel(bounds.top().0, scale_factor);
@@ -4450,6 +4465,7 @@ impl Window {
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
+            window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
@@ -4468,6 +4484,15 @@ impl Window {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+                .iter()
+                .cloned(),
+        );
+        // HLSR: повторяем `window_control_hitboxes` закэшированного вида (`Topbar`,
+        // `Entity::cached`), иначе при любой перерисовке фона/анимации зона перетаскивания
+        // окна (`HTCAPTION`) исчезала до следующей перерисовки самой шапки.
+        self.next_frame.window_control_hitboxes.extend(
+            self.rendered_frame.window_control_hitboxes
+                [range.start.window_control_hitboxes_index..range.end.window_control_hitboxes_index]
                 .iter()
                 .cloned(),
         );
@@ -5861,6 +5886,19 @@ impl Window {
     pub fn insert_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: Hitbox) {
         self.invalidator.debug_assert_paint();
         self.next_frame.window_control_hitboxes.push((area, hitbox));
+    }
+
+    /// HLSR: хит-тест областей управления окном (`WindowControlArea`) в точке клиентской области —
+    /// та же проверка, что вызывает `WM_NCHITTEST` на Windows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn window_control_area_at(&self, point: Point<Pixels>) -> Option<WindowControlArea> {
+        let hit_test = self.rendered_frame.hit_test(point);
+        for (area, hitbox) in &self.rendered_frame.window_control_hitboxes {
+            if hit_test.ids.contains(&hitbox.id) {
+                return Some(*area);
+            }
+        }
+        None
     }
 
     /// Sets the key context for the current element. This context will be used to translate

@@ -118,6 +118,18 @@ impl PlatformApi {
             delivery.ensure_practice_saves(game_id);
         }
 
+        if self.is_linux()
+            && game_id == hlsr_delivery::linux_runtime::GAME_ID
+            && let Err(failure) = session.service.sync_linux_runtime(game_id).await
+        {
+            let error =
+                hlsr_delivery::errors::to_delivery_error(failure, Some(Code::InstallFailed));
+            self.options
+                .online
+                .game_launch_failed(game_id, &error_value(&error));
+            return Err(error);
+        }
+
         match session.launcher.launch(game_id, episode).await {
             Ok(result) => Ok(result),
             Err(error) => {
@@ -326,7 +338,9 @@ impl PlatformApi {
     }
 
     /// `runLiveSplitCapture(gameId)`. Windows: снимок находит любой `LiveSplit.exe`, как и оверлей
-    /// в игре, — запущенный и не из лаунчера. Linux: только свой, его префикс известен.
+    /// в игре, — запущенный и не из лаунчера. Linux: сначала проверяет запущенный из лаунчера
+    /// Proton-LiveSplit (если открыт), а также нативный Linux-порт `LiveSplitLinux` (через общую
+    /// память без Proton).
     async fn run_live_split_capture(&self, game_id: &str) -> Value {
         let linux = self.is_linux();
         let launched = self
@@ -335,7 +349,7 @@ impl PlatformApi {
             .and_then(|tools| tools.running_info(tool_registry::LIVESPLIT));
         let launched_game = launched.as_ref().map(|running| running.game_id.clone());
         if launched_game.is_none() && linux {
-            return json!({"status": "not-running"});
+            return self.native_linux_live_split_capture().await;
         }
         let launched_game = launched_game.flatten().filter(|id| !id.is_empty());
         let tool = self
@@ -382,6 +396,12 @@ impl PlatformApi {
         // 2 — окно LiveSplit не найдено (свёрнуто или ещё открывается). Не из лаунчера и окна
         // нет — значит, LiveSplit просто не запущен.
         if code == Some(2) {
+            if linux {
+                let native = self.native_linux_live_split_capture().await;
+                if native.get("status").and_then(Value::as_str) == Some("ok") {
+                    return native;
+                }
+            }
             let status = if launched.is_some() {
                 "no-window"
             } else {
@@ -414,6 +434,36 @@ impl PlatformApi {
             "prefixGameId": prefix_game_id,
             "otherGame": other_game,
         })
+    }
+
+    /// Linux: снимок нативного Linux-порта `LiveSplitLinux` из общей памяти (без Proton и Wine).
+    async fn native_linux_live_split_capture(&self) -> Value {
+        use crate::linux::livesplit_capture::{NativeCaptureResult, capture_native};
+        let env = self.options.env.clone();
+        let outcome = tokio::task::spawn_blocking(move || capture_native(Some(&env))).await;
+        match outcome {
+            Ok(NativeCaptureResult::Ok(snapshot)) => json!({
+                "status": "ok",
+                "width": snapshot.width,
+                "height": snapshot.height,
+                "pixels": STANDARD.encode(&snapshot.pixels),
+                "prefixGameId": Value::Null,
+                "otherGame": false,
+            }),
+            Ok(NativeCaptureResult::NoWindow) => json!({
+                "status": "no-window",
+                "prefixGameId": Value::Null,
+                "otherGame": false,
+            }),
+            Ok(NativeCaptureResult::NotRunning) => json!({"status": "not-running"}),
+            Err(error) => {
+                self.logger().warn(&format!(
+                    "[livesplit-overlay] снимок нативного LiveSplit не сделан: {error}"
+                ));
+                json!({"status": "error", "error": {"code": "LIVESPLIT_CAPTURE_FAILED"},
+                       "prefixGameId": Value::Null, "otherGame": false})
+            }
+        }
     }
 
     /// Windows: снимок окна прямо в процессе лаунчера (`livesplit_window_capture`), в отдельном

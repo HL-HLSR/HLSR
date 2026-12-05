@@ -199,7 +199,7 @@ pub struct Inputs<'a> {
     pub key_binds: Option<&'a BindRead>,
     /// Язык интерфейса: «en», «ru».
     pub lang: &'a str,
-    /// ОС (каталоги заготовок: «save :» или «save /»).
+    /// ОС (каталоги заготовок: «save :» или «save a/b»).
     pub platform: Platform,
     pub t: Tr<'a>,
     /// Вся клавиатура или только основной блок (`full`).

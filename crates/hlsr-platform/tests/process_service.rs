@@ -406,3 +406,117 @@ async fn episode_and_own_game_folder_like_0_4_9() {
         json!([{"gameId": "hl1-won", "adopted": false, "reason": "stale"}])
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn linux_native_ghosting_allows_sibling_linux_dir_for_register_and_reconcile() {
+    use crate::support::world::World;
+    use hlsr_core::js::Platform;
+    use hlsr_platform::game_process_service::{GameProcessService, ServiceOptions};
+    use hlsr_platform::process_inspect::ProcessInfo;
+    use std::path::PathBuf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Mutex::new(World::default()));
+    let exe = "/games/ghosting-renewed-linux/hl2_linux";
+    let t0 = "2026-11-25T10:00:00.000Z";
+    {
+        let mut w = shared.lock().unwrap();
+        w.alive.insert(42);
+        w.inspect.insert(
+            42,
+            Some(ProcessInfo {
+                pid: 42,
+                executable_path: Some(exe.to_owned()),
+                name: Some("hl2_linux".to_owned()),
+                started_at: Some(t0.to_owned()),
+                source: None,
+            }),
+        );
+    }
+
+    let make = |platform: Platform, games_dir: &str| {
+        GameProcessService::new(ServiceOptions {
+            state_dir: dir.path().to_path_buf(),
+            games_dir: Some(PathBuf::from(games_dir)),
+            platform: Some(platform),
+            inspector: Some(Arc::new(FakeInspector(shared.clone()))),
+            runtime: Some(tokio::runtime::Handle::current()),
+            ..ServiceOptions::default()
+        })
+    };
+
+    let linux = make(Platform::Linux, "/games");
+    // На Linux нативный Ghosting из соседней ghosting-renewed-linux регистрируется и сохраняется.
+    let reg = linux
+        .register_started_process(
+            "ghosting-renewed",
+            StartedProcess {
+                pid: Some(42),
+                executable_path: Some(exe.to_owned()),
+                install_path: Some("/games/ghosting-renewed".to_owned()),
+                started_at: Some(t0.to_owned()),
+                episode: Some("ep1".to_owned()),
+                ..StartedProcess::default()
+            },
+        )
+        .expect("регистрация нативного hl2_linux из ghosting-renewed-linux");
+    assert_eq!(reg["state"], "running");
+    assert_eq!(reg["episode"], "ep1");
+
+    // Посторонний суффикс и не-нативные игры по-прежнему отвергаются с PATH_INVALID.
+    let evil = linux
+        .register_started_process(
+            "ghosting-renewed",
+            StartedProcess {
+                pid: Some(43),
+                executable_path: Some("/games/ghosting-renewed-evil/hl2_linux".to_owned()),
+                install_path: Some("/games/ghosting-renewed".to_owned()),
+                started_at: Some(t0.to_owned()),
+                ..StartedProcess::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(evil.code.as_str(), "PATH_INVALID");
+
+    let non_native = linux
+        .register_started_process(
+            "hl1-won",
+            StartedProcess {
+                pid: Some(44),
+                executable_path: Some("/games/hl1-won-linux/hl.exe".to_owned()),
+                install_path: Some("/games/hl1-won".to_owned()),
+                started_at: Some(t0.to_owned()),
+                ..StartedProcess::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(non_native.code.as_str(), "PATH_INVALID");
+
+    linux.dispose();
+
+    // После перезапуска лаунчера matches_record тоже подхватывает процесс из ghosting-renewed-linux.
+    let restarted = make(Platform::Linux, "/games");
+    let adopted = restarted.reconcile_after_launcher_restart(&["ghosting-renewed".to_owned()]);
+    assert_eq!(
+        adopted,
+        vec![json!({"gameId": "ghosting-renewed", "adopted": true, "pid": 42})]
+    );
+    restarted.dispose();
+
+    // На Windows соседняя папка -linux не разрешена.
+    let win = make(Platform::Win32, r"C:\Games");
+    let win_err = win
+        .register_started_process(
+            "ghosting-renewed",
+            StartedProcess {
+                pid: Some(45),
+                executable_path: Some(r"C:\Games\ghosting-renewed-linux\hl2.exe".to_owned()),
+                install_path: Some(r"C:\Games\ghosting-renewed".to_owned()),
+                started_at: Some(t0.to_owned()),
+                ..StartedProcess::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(win_err.code.as_str(), "PATH_INVALID");
+    win.dispose();
+}

@@ -56,6 +56,8 @@ pub type GoneHandler = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ReadyHandler = Arc<dyn Fn() + Send + Sync>;
 /// Сообщение чата своего сеанса (`onChat`): всё, кроме `hello` и `state`.
 pub type ChatHandler = Arc<dyn Fn(&ChatMessage) + Send + Sync>;
+/// Запрос игры на переключение эпизода (`episode.switch`: `"hl2" | "ep1" | "ep2"`).
+pub type EpisodeSwitchHandler = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Что сервер сообщает хозяину. Вызовы быстрые, падение обработчика попадает в журнал.
 #[derive(Default, Clone)]
@@ -64,6 +66,7 @@ pub struct Handlers {
     pub on_game_gone: Option<GoneHandler>,
     pub on_game_ready: Option<ReadyHandler>,
     pub on_chat: Option<ChatHandler>,
+    pub on_episode_switch: Option<EpisodeSwitchHandler>,
 }
 
 /// Параметры конструктора (`options`).
@@ -287,6 +290,17 @@ impl PresenceBridgeServer {
         true
     }
 
+    /// Сообщить игре статус установленных эпизодов Ghosting и доступность переключения через HLSR.
+    pub fn send_episodes(&self, ep1: bool, ep2: bool, can_switch: bool) -> bool {
+        self.shared
+            .push(protocol::encode_episodes(ep1, ep2, can_switch))
+    }
+
+    /// Подтвердить игре принятие запроса переключения эпизода.
+    pub fn send_episode_switching(&self, target: &str) -> bool {
+        self.shared.push(protocol::encode_episode_switching(target))
+    }
+
     /// `diagnostics()`.
     pub fn diagnostics(&self) -> Diagnostics {
         let inner = self.shared.lock();
@@ -356,6 +370,7 @@ enum Step {
     Ready,
     State(StateMessage),
     Chat(ChatMessage),
+    EpisodeSwitch(String),
     Nothing,
 }
 
@@ -805,6 +820,12 @@ impl Shared {
                 }
                 true
             }
+            Step::EpisodeSwitch(target) => {
+                if let Some(handler) = &self.handlers.on_episode_switch {
+                    self.guarded("обработчик переключения эпизода упал", || handler(&target));
+                }
+                true
+            }
             Step::Nothing => true,
         }
     }
@@ -844,6 +865,7 @@ impl Shared {
         self.arm_timeout(conn, self.limits.idle_timeout_ms, "IDLE_TIMEOUT");
         match message {
             Message::State(state) => Step::State(state),
+            Message::EpisodeSwitch { target, .. } => Step::EpisodeSwitch(target),
             other => other.to_chat().map_or(Step::Nothing, Step::Chat),
         }
     }

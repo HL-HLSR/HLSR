@@ -568,6 +568,7 @@ mod linux {
             executable: "LiveSplit.exe".to_owned(),
             env: None,
             font_profile: None,
+            native: false,
         };
         let pid = runner.launch(&request).await.unwrap().expect("PID сессии");
         cleanup.remember(pid);

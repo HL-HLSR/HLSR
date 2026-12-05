@@ -1004,6 +1004,17 @@ fn proton(snap: &Snap) -> Vec<AnyElement> {
                 .child(fa_glyph("fas fa-sync-alt", 13.)),
         ));
     out.push(actions.into_any_element());
+    // LiveSplit: LiveSplit для Linux, а этот переключатель — откат на Windows-версию через Proton.
+    out.push(group(snap, "#L_S_LS_RUNTIME", false));
+    out.push(row(
+        vec![
+            label(snap, snap.t("#L_S_LS_PROTON")),
+            hint(snap, snap.t("#L_S_LS_PROTON_HINT")),
+        ],
+        Some(switch(snap, "liveSplitProton", "#L_S_LS_PROTON", false)),
+        false,
+        At::Last,
+    ));
     out
 }
 

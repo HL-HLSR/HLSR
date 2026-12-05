@@ -179,6 +179,50 @@ pub fn from_reg_query(text: &str) -> Option<Resolution> {
     values.resolution()
 }
 
+/// `videoconfig_linux.cfg` нативного Linux-клиента Source: строки KeyValues вида
+/// `"ScreenWidth" "2560"` и `"ScreenHeight" "1440"`.
+pub fn from_videoconfig(text: &str) -> Option<Resolution> {
+    let mut values = Dimensions::default();
+    for line in split_lines(text) {
+        let trimmed = line.trim_start_matches(is_whitespace);
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some((name, rest)) = rest.split_once('"') else {
+            continue;
+        };
+        let Some(is_width) = screen_value(name) else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(is_whitespace);
+        let Some(rest) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let Some((raw_value, _)) = rest.split_once('"') else {
+            continue;
+        };
+        if let Ok(value) = raw_value.trim().parse::<u32>() {
+            values.put(is_width, value);
+        }
+    }
+    values.resolution()
+}
+
+/// Разрешение нативной Linux-сборки из `<root>/<game_mod>/videoconfig_linux.cfg`.
+pub fn read_linux_videoconfig(install_path: &Path, game_mod: &str) -> Option<Resolution> {
+    let valid = !game_mod.is_empty()
+        && game_mod
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
+    if !valid {
+        return None;
+    }
+    let root = crate::manifests::native_linux_root(install_path)
+        .unwrap_or_else(|| install_path.to_path_buf());
+    let bytes = std::fs::read(root.join(game_mod).join("videoconfig_linux.cfg")).ok()?;
+    from_videoconfig(&js::utf8_string(&bytes))
+}
+
 fn read_user_reg(prefix: &Path, game_mod: &str) -> Option<Resolution> {
     let bytes = std::fs::read(prefix.join("user.reg")).ok()?;
     from_user_reg(&js::utf8_string(&bytes), game_mod)
@@ -250,5 +294,28 @@ mod tests {
         assert_eq!(hex_dword("123456789"), None);
         assert_eq!(hex_dword(""), None);
         assert_eq!(hex_dword("a00x"), None);
+    }
+
+    #[test]
+    fn videoconfig_reads_native_linux_resolution() {
+        let cfg = r#"
+"videoconfig"
+{
+	"AutoConfigVersion"		"1"
+	"ScreenWidth"		"2560"
+	"ScreenHeight"		"1440"
+}
+"#;
+        assert_eq!(
+            from_videoconfig(cfg),
+            Some(Resolution {
+                width: 2560,
+                height: 1440,
+            })
+        );
+        assert_eq!(
+            from_videoconfig("\"ScreenWidth\" \"100\"\n\"ScreenHeight\" \"100\"\n"),
+            None
+        );
     }
 }

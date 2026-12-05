@@ -530,6 +530,45 @@ async fn shortcut_uses_stable_appimage_path_and_game_argument() {
     assert!(!shortcut.exists());
 }
 
+/// «Открыть папку скриншотов»: HL2 — `ghostingmod\screenshots`, выбранный эпизод — его папка мода
+/// (просьба владельца 27.11). Папки нет — создаётся; чужой эпизод — отказ.
+#[tokio::test]
+async fn screenshots_open_the_folder_of_the_selected_episode() {
+    let (_temp, root) = temp_root();
+    let h = setup(&root);
+    let install = ghosting(&root);
+    for (args, folder) in [
+        (
+            json!(["218"]),
+            install.join("ghostingmod").join("screenshots"),
+        ),
+        (
+            json!(["218", "ep1"]),
+            install.join("episodic").join("screenshots"),
+        ),
+        (
+            json!(["218", "ep2"]),
+            install.join("ep2").join("screenshots"),
+        ),
+    ] {
+        let result = call(&h.api, "game-menu-open-screenshots", args.clone()).await;
+        assert_eq!(result["status"], "ok", "{args}: {result}");
+        assert!(folder.is_dir(), "{args}: нет {}", folder.display());
+        assert_eq!(
+            h.take_effects(),
+            vec![json!({"shell": "openPath", "path": folder.to_string_lossy()})],
+            "{args}"
+        );
+    }
+    let unknown = call(&h.api, "game-menu-open-screenshots", json!(["218", "ep3"])).await;
+    assert_eq!(unknown["status"], "error", "{unknown}");
+    let effects = h.take_effects();
+    assert!(
+        effects.iter().all(|effect| effect["shell"] != "openPath"),
+        "{effects:?}"
+    );
+}
+
 #[tokio::test]
 async fn running_game_prevents_run_deletion_and_stopped_game_permits_it() {
     let (_temp, root) = temp_root();

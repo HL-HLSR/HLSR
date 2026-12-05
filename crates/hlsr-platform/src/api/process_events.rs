@@ -214,6 +214,25 @@ impl PlatformApi {
         if let (Some(delivery), Some(session)) = (self.delivery(), self.session()) {
             delivery.check_for_updates_if_due(&session.service, game_id, "after-exit");
         }
+
+        if game_id == hlsr_delivery::episode_install::GAME_ID
+            && let Some(next_episode) = self.take_pending_episode_switch()
+            && !crashed
+        {
+            let me = self.me.clone();
+            let id = game_id.to_owned();
+            self.spawn(async move {
+                if let Some(api) = me.upgrade()
+                    && let Err(error) = api.launch(&id, next_episode.as_deref()).await
+                {
+                    api.logger().warn(&format!(
+                        "[episodes] переключение на {} не удалось: {}",
+                        next_episode.as_deref().unwrap_or("hl2"),
+                        error.message
+                    ));
+                }
+            });
+        }
     }
 
     fn dump_context(&self, game_id: &str) -> Option<DumpContext> {
@@ -432,6 +451,7 @@ impl PlatformApi {
             splits: splits.clone(),
             restart: false,
             server_port: delivery.live_split_server_port(game_id),
+            proton: delivery.live_split_proton(),
         };
         match tools.launch(tool_registry::LIVESPLIT, &launch).await {
             Ok(_) => self.logger().info(&format!(

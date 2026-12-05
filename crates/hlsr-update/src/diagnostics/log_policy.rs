@@ -40,10 +40,11 @@ pub fn log_files(dir: &str, base_name: &str, max_archives: Option<usize>) -> Vec
     files
 }
 
-/// `GAME_LOG_RE`: `^proton-[a-z0-9]+(?:-[a-z0-9]+)*\.log$`.
+/// `GAME_LOG_RE`: `^(?:proton|linux)-[a-z0-9]+(?:-[a-z0-9]+)*\.log$`.
 fn is_game_log_name(name: &str) -> bool {
     let Some(rest) = name
         .strip_prefix("proton-")
+        .or_else(|| name.strip_prefix("linux-"))
         .and_then(|rest| rest.strip_suffix(".log"))
     else {
         return false;
@@ -56,8 +57,8 @@ fn is_game_log_name(name: &str) -> bool {
     })
 }
 
-/// `gameLogFiles(dir)`: вывод umu и Proton последнего запуска каждой игры (Linux,
-/// `ProtonRunner`), по имени. Нет каталога — пусто.
+/// `gameLogFiles(dir)`: вывод umu/Proton и нативных Linux-запусков каждой игры, по имени.
+/// Нет каталога — пусто.
 pub fn game_log_files(dir: &str) -> Vec<String> {
     let Ok(mut names) = read_dir_names(Path::new(dir)) else {
         return Vec::new();
@@ -81,6 +82,9 @@ mod tests {
             "proton-a.log",
             "proton-a1-b2-c3.log",
             "proton-0.log",
+            "linux-ghosting-renewed.log",
+            "linux-a.log",
+            "linux-a1-b2-c3.log",
         ] {
             assert!(is_game_log_name(good), "{good}");
         }
@@ -94,6 +98,11 @@ mod tests {
             "xproton-a.log",
             "proton-a.LOG",
             "proton-a_b.log",
+            "linux-.log",
+            "linux--a.log",
+            "Linux-a.log",
+            "xlinux-a.log",
+            "linux-a_b.log",
             "main.log",
         ] {
             assert!(!is_game_log_name(bad), "{bad}");

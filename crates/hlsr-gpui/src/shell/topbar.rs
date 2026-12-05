@@ -370,7 +370,6 @@ impl ShellRoot {
             );
         let right = div()
             .id("topbar-right")
-            .occlude()
             .flex()
             .items_center()
             .flex_none()
@@ -389,6 +388,7 @@ impl ShellRoot {
                         window,
                         cx,
                     )
+                    .occlude()
                     .whitespace_nowrap(),
                 )
             })

@@ -14,7 +14,7 @@ use super::play_button::play_button;
 use super::tool_panel::feather;
 use crate::icons::fa_glyph;
 use crate::layer::TipExt;
-use crate::motion::{Timing, held, presence, tween};
+use crate::motion::{Timing, held, hover, mix, presence, tween};
 use crate::paint::ring;
 use crate::scale::{u, viewport, zoom};
 use crate::shell::root::ShellContext;
@@ -22,7 +22,7 @@ use crate::text::TextExt;
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Entity, FontWeight, IntoElement, Render, SharedString, Task, Window, div,
+    App, Context, Entity, FontWeight, IntoElement, Render, Role, SharedString, Task, Window, div,
     prelude::*, relative, rgb, white,
 };
 use hlsr_core::language::Language;
@@ -217,6 +217,44 @@ fn cancel(label: String, theme: &Theme, episode: Option<&'static str>) -> impl I
         .child(fa_glyph("fas fa-times", 18.))
 }
 
+/// «Восстановить» слева от меню ≡ (решение владельца 29.11.2026, в 0.4.9 нет): повреждённые
+/// файлы не мешают играть, восстановление — по желанию. Вид кнопки меню, гаечный ключ цвета
+/// главной кнопки «Восстановить»; нажатие открывает то же окно, что пункт меню.
+fn repair_button(label: String, theme: &Theme, zoom: f32) -> impl IntoElement {
+    let solid = theme.color("l-surface-solid");
+    let border = theme.color("l-border");
+    let amber = theme.color("btn-repair-bg");
+    let lit = mix(border, amber, 0.45);
+    let pressed = solid.blend(amber.opacity(0.16));
+    let (play_h, radius) = (theme.rem("l-play-h"), theme.rem("l-radius"));
+    let look = hover("download-repair-hover", Timing::fast(), move |t| {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .bg(solid.blend(amber.opacity(0.10 * t)))
+            .shadow(vec![ring(zoom, 1., mix(border, lit, t))])
+            .text_color(amber)
+            .child(fa_glyph("fas fa-wrench", 19.))
+    });
+    div()
+        .id("download-repair")
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .button_text()
+        .flex_none()
+        .w(u(64.))
+        .h(play_h)
+        .rounded(radius)
+        .cursor_pointer()
+        .active(move |s| s.bg(pressed))
+        .tip(label)
+        .on_click(|_, _, cx| emit(cx, |flows| flows.on_menu_action("repair")))
+        .child(look)
+}
+
 impl Render for DownloadBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::live::rendered(cx.entity_id());
@@ -286,6 +324,12 @@ impl Render for DownloadBar {
                     .bottom(u(play_h + control_gap))
                     .child(crate::snap::target("build-select", builds)),
             )
+            .when(view.can_repair, |el| {
+                el.child(crate::snap::target(
+                    "download-repair",
+                    repair_button(hlsr_ui::tr(lang, "#L_UA_ACT_REPAIR", &[]), &theme, zoom),
+                ))
+            })
             .child(self.menu.clone())
             .child(crate::snap::target("download-play", play));
 

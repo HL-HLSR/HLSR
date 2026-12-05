@@ -33,8 +33,8 @@ const MAX_DEPTH: usize = 8;
 /// Сколько байт файлов раскрывает один переход: k строк exec на следующий файл дали бы k^8 копий.
 /// Сверх него exec остаётся строкой — игра выполнит файл на том же месте.
 const MAX_EXPANDED_BYTES: usize = 4 * game_binds::MAX_IMPORT_BYTES;
-/// Под Linux (Wine) «save :» сейв не удаляет: бинд GHOSTING_SAVE_DELETION под Linux.
-const LINUX_SAVE_DELETION_BIND: &str = "bind h \"save /; reload\"";
+/// Под Linux «save :» и «save /» сейв не удаляют: бинд GHOSTING_SAVE_DELETION под Linux.
+const LINUX_SAVE_DELETION_BIND: &str = "bind h \"save a/b; reload\"";
 
 /// Раздел файла игрока для текста файла 0.4.8 (`SECTION_OF`).
 fn section_of(key: &str) -> Option<&'static str> {
@@ -373,7 +373,10 @@ impl Context<'_> {
             text = text
                 .split('\n')
                 .map(|line| {
-                    if js::trim(line) != ghosting_personalization::WINDOWS_SAVE_DELETION_BIND {
+                    let trimmed = js::trim(line);
+                    if trimmed != ghosting_personalization::WINDOWS_SAVE_DELETION_BIND
+                        && trimmed != ghosting_personalization::LEGACY_LINUX_SAVE_DELETION_BIND
+                    {
                         return line.to_owned();
                     }
                     let indent = &line[..line.find("bind").unwrap_or(0)];

@@ -128,7 +128,13 @@ impl DeliveryApi {
             .as_ref()
             .and_then(|installed| installed.get("installPath"))
             .filter(|path| jv::truthy(Some(path)))
-            .map(|path| PathBuf::from(jv::template(Some(path)))))
+            .map(|path| {
+                manifests::effective_game_root(
+                    game_id,
+                    &PathBuf::from(jv::template(Some(path))),
+                    PLATFORM,
+                )
+            }))
     }
 
     /// `gameBinds(gameId)`: бинды из cfg игры для вкладки «Клавиатура».
@@ -827,14 +833,32 @@ impl DeliveryApi {
             .proton_prefix
             .as_ref()
             .and_then(|prefix_for| prefix_for(GHOSTING));
-        source_screen::screen_of(
+        let screen = source_screen::screen_of(
             settings.as_ref(),
             "ghostingmod",
             PLATFORM,
             prefix.as_deref(),
             self.ports().registry.as_ref(),
-        )
-        .map_or(Value::Null, |screen| {
+        );
+        // На Linux нативный клиент пишет разрешение в ghostingmod/videoconfig_linux.cfg:
+        // приоритетнее старого user.reg из префикса, но ниже явного выбора в настройках лаунчера.
+        let screen = if PLATFORM == hlsr_core::js::Platform::Linux
+            && !matches!(
+                screen.map(|s| s.source),
+                Some(source_screen::ScreenSource::Launcher)
+            )
+            && let Some(install_path) = self.installed_path_of(GHOSTING)
+            && let Some(found) = source_screen::read_linux_videoconfig(&install_path, "ghostingmod")
+        {
+            Some(source_screen::Screen {
+                width: found.width,
+                height: found.height,
+                source: source_screen::ScreenSource::Game,
+            })
+        } else {
+            screen
+        };
+        screen.map_or(Value::Null, |screen| {
             json!({"width": screen.width, "height": screen.height, "source": screen.source.as_str()})
         })
     }

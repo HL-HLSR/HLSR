@@ -390,6 +390,8 @@ pub struct ToolLaunch {
     pub env: Option<Vec<(String, String)>>,
     /// Linux: профиль шрифтов префикса (`livesplit`).
     pub font_profile: Option<String>,
+    /// Linux: нативная программа (LiveSplit для Linux) — запускается сама, без Proton, с `env`.
+    pub native: bool,
 }
 
 /// Итог остановки инструмента.

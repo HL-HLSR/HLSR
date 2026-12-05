@@ -255,14 +255,14 @@ fn script_presets_of_hl1_are_marked_for_scripted_other_commands_are_not() {
                 .run_modes
         );
         let steampipe = if platform == Platform::Linux {
-            "save /;reload"
+            "save a/b;reload"
         } else {
             "save :;reload"
         };
         assert_eq!(
             bind_presets::steampipe_save_deletion(platform),
             steampipe,
-            "под Linux удаление сейва через «save /»"
+            "под Linux удаление сейва через «save a/b»"
         );
         assert!(
             bind_presets::catalog_for("hl2-5288", platform)
@@ -481,9 +481,9 @@ fn guide_russian_translation_exists_for_all_and_keeps_links_and_code() {
 }
 
 #[test]
-fn ghosting_save_deletion_under_linux_goes_through_save_slash() {
+fn ghosting_save_deletion_under_linux_goes_through_save_a_slash_b() {
     for (platform, expected) in [
-        (Platform::Linux, "save /; reload"),
+        (Platform::Linux, "save a/b; reload"),
         (Platform::Win32, "save :; reload"),
     ] {
         assert_eq!(bind_presets::ghosting_save_deletion(platform), expected);

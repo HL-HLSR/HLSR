@@ -74,6 +74,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // Потоки доставки 0.4.9 — свои `impl GameDeliveryService` в своих файлах (каркас T0):
 // ремонт по файлам (B), сборки .hlsrpack (C), эпизоды Ghosting (E), обновления и доверие (G).
 mod episodes;
+mod linux_runtime;
 mod pack;
 mod repair;
 mod update;
@@ -2292,7 +2293,12 @@ impl GameDeliveryService {
                 },
             );
 
-            Ok(json!({"status": "installed", "installed": installed, "baseOnly": !same}))
+            self.sync_linux_runtime_best_effort(game_id).await;
+            Ok(json!({
+                "status": "installed",
+                "installed": installed,
+                "baseOnly": !same,
+            }))
         }
         .await;
 
@@ -2410,6 +2416,7 @@ impl GameDeliveryService {
             self.refresh(game_id)?;
             let version = truthy_text(jv::prop(&installed, "version"));
             self.announce_installed(game_id, version.as_deref(), None);
+            self.sync_linux_runtime_best_effort(game_id).await;
             Ok(json!({"status": "installed", "installed": installed}))
         }
         .await;
@@ -2823,9 +2830,11 @@ impl GameDeliveryService {
         let plan = self.plan_update(game_id)?;
 
         if plan.kind == PlanKind::UpToDate {
+            self.sync_linux_runtime_best_effort(game_id).await;
             return Ok(json!({"status": "up-to-date"}));
         }
         if plan.kind == PlanKind::Full && plan.reason == Some("downgrade") {
+            self.sync_linux_runtime_best_effort(game_id).await;
             return Ok(json!({"status": "up-to-date", "reason": "downgrade"}));
         }
         if plan.kind == PlanKind::Full {
@@ -2953,6 +2962,7 @@ impl GameDeliveryService {
             let status = self.refresh(game_id)?;
             let target = self.target_for(game_id)?;
 
+            self.sync_linux_runtime_best_effort(game_id).await;
             self.announce_updated(game_id, version_before.as_deref(), target_text.as_deref());
 
             Ok(json!({
@@ -3162,6 +3172,7 @@ impl GameDeliveryService {
             let status = self.refresh(game_id)?;
             let from_version = truthy_text(jv::prop(&installed, "version"));
             let to_version = truthy_text(jv::prop(&result, "version"));
+            self.sync_linux_runtime_best_effort(game_id).await;
             self.announce_updated(game_id, from_version.as_deref(), to_version.as_deref());
 
             Ok(json!({

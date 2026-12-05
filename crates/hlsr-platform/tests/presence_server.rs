@@ -227,6 +227,7 @@ async fn run_scenario(platform: Platform, scenario: &Value, mismatches: &mut Mis
                         .push(json!({"kind": "chat", "message": chat_value(message)}));
                 })
             }),
+            on_episode_switch: None,
         }),
         ..ServerOptions::default()
     });

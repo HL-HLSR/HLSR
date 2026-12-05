@@ -43,7 +43,8 @@ old Electron launcher lives in the
 - Updates itself from hlsr.pro: on Windows through our own HLSR Updater, on Linux from signed archives
 - On Linux it finds your installed Proton, and on first start it downloads a verified one
 - The first Proton download comes with a notification, updates install from a button in the notification or in settings. The previous build stays for old prefixes and manual rollback
-- On Linux the game and LiveSplit run through umu in one Proton prefix
+- On Linux games run through umu in a Proton prefix, and LiveSplit runs as the native
+  [LiveSplit for Linux](https://github.com/kanoyo-git/LiveSplitLinux) (or through Proton, an option in Settings)
 - Configs, game settings, launch options and so on
 - Diagnostics that find critical errors
 - Rendering demos to video right from the launcher

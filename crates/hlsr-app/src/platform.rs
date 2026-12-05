@@ -587,6 +587,33 @@ fn start_presence(
 ) -> Option<Arc<GamePresenceBridge>> {
     let saved = endpoint_store::load(file);
     let discord = online.clone();
+    let bridge_slot: Arc<std::sync::OnceLock<std::sync::Weak<GamePresenceBridge>>> =
+        Arc::new(std::sync::OnceLock::new());
+    let on_game_ready = {
+        let api = Arc::downgrade(api);
+        let bridge_slot = bridge_slot.clone();
+        Arc::new(move || {
+            let Some(api) = api.upgrade() else { return };
+            let Some(bridge) = bridge_slot.get().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            let (ep1, ep2) = api.ghosting_episodes_installed();
+            bridge.send_episodes(ep1, ep2, true);
+        })
+    };
+    let on_episode_switch = {
+        let api = Arc::downgrade(api);
+        let bridge_slot = bridge_slot.clone();
+        Arc::new(move |target: &str| {
+            let Some(api) = api.upgrade() else { return };
+            let Some(bridge) = bridge_slot.get().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            if api.request_episode_switch(target) {
+                bridge.send_episode_switching(target);
+            }
+        })
+    };
     let bridge = GamePresenceBridge::new(BridgeOptions {
         log: Some(logger.clone()),
         token: saved.as_ref().map(|endpoint| endpoint.token.clone()),
@@ -595,8 +622,11 @@ fn start_presence(
         on_presence: Some(Arc::new(move |state: &Value| {
             discord.discord().set_game_state(state)
         })),
+        on_game_ready: Some(on_game_ready),
+        on_episode_switch: Some(on_episode_switch),
         ..BridgeOptions::default()
     });
+    let _ = bridge_slot.set(Arc::downgrade(&bridge));
     // До `start()`: в 0.4.9 потребители подключаются после него, но в том же такте Node; здесь
     // канал принимает игру сразу, и её `hello` прошёл бы мимо потребителей.
     let handle = tokio::runtime::Handle::current();

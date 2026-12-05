@@ -1244,9 +1244,18 @@ fn registry_matches_node() {
         .iter()
         .map(|(id, c)| ((*id).to_owned(), c.to_json()))
         .collect();
+    // Отступление после 0.4.9: сборки HL2 на Linux идут через мост к Steam (steamBridge: true),
+    // иначе umu отключает lsteamclient и hl2.exe падает на SteamAPI_Init().
+    let mut expected_launch: Value =
+        parse_js_json(str_of(&BASE["manifests"]["launchConfigText"])).expect("JSON");
+    for hl2_id in ["hl2-4260", "hl2-2707", "hl2-5288"] {
+        let entry = expected_launch[hl2_id].as_object_mut().unwrap();
+        assert_eq!(entry.get("steamBridge"), None);
+        entry.insert("steamBridge".to_owned(), json!(true));
+    }
     assert_eq!(
         stringify(&Value::Object(launch), ""),
-        str_of(&BASE["manifests"]["launchConfigText"])
+        stringify(&expected_launch, "")
     );
 
     let titles: Map<String, Value> = manifests::OWNED_APP_TITLES
@@ -1332,11 +1341,13 @@ fn registry_functions_match_node() {
     for case in items(&calls["launchConfigOf"]) {
         let value = str_of(&case["value"]);
         let actual = manifests::launch_config_of(value).map_or(Value::Null, |c| c.to_json());
-        mismatches.check(
-            &actual,
-            &case["result"]["ok"],
-            format!("launchConfigOf({value:?})"),
-        );
+        let mut expected = case["result"]["ok"].clone();
+        if matches!(value, "hl2-4260" | "hl2-2707" | "hl2-5288") {
+            let entry = expected.as_object_mut().unwrap();
+            assert_eq!(entry.get("steamBridge"), None);
+            entry.insert("steamBridge".to_owned(), json!(true));
+        }
+        mismatches.check(&actual, &expected, format!("launchConfigOf({value:?})"));
     }
     for case in items(&calls["buildsOf"]) {
         let value = str_of(&case["value"]);

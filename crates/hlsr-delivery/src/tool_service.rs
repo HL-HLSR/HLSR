@@ -6,6 +6,11 @@
 //! `JSON.stringify(state, null, 2)`). Отмена действует на любом этапе; старая версия остаётся, пока
 //! новая не распакована. Удаление — только внутри зоны библиотеки.
 //!
+//! Отличие от 0.4.7: файлы пользователя LiveSplit (`settings.cfg`, папка `splits`, `.lss`/`.lsl`)
+//! переживают переустановку и удаление. Установка переносит их в новую версию поверх файлов архива
+//! (сплиты Ghosting в архиве тоже есть, и прежде новая версия затирала рекорды), удаление оставляет
+//! их в папке; не перенеслось — прежняя папка целиком остаётся в `Backups/`.
+//!
 //! 0.4.9 (FFmpeg и bxt-rs для «Демо»): `raw` — скачан сам файл, не архив; `extract` — только эти
 //! файлы архива, плоско; `extras` — файлы рядом (лицензии) с закреплёнными размером и sha256;
 //! `files` — закреплённые sha256 после распаковки (`verifyFiles`).
@@ -34,6 +39,7 @@ use crate::ports::{
     Logger, RunningTool, StopStatus, ToolLaunch, ToolRunner, TracingLogger, UnavailableToolRunner,
 };
 use crate::timing::{Clock, iso_from_ms, system_clock};
+use crate::tools::LIVESPLIT_NATIVE;
 use hlsr_core::js::path::NodePath;
 use hlsr_core::js::{self, Platform};
 use hlsr_core::json_text::{json_parse, stringify};
@@ -105,6 +111,9 @@ pub struct ToolOptions {
     pub runner: Option<Arc<dyn ToolRunner>>,
     /// Часы (`Date`).
     pub clock: Option<Clock>,
+    /// Как 0.4.7: установка и удаление стирают папку инструмента целиком, вместе с файлами
+    /// пользователя. Только для сверки со сценариями 0.4.7.
+    pub wipe_user_data: bool,
 }
 
 /// Параметры запуска (`options` `launch`).
@@ -116,6 +125,8 @@ pub struct LaunchOptions {
     pub restart: bool,
     /// Порт TCP-сервера LiveSplit (время из LiveSplit в Ghosting).
     pub server_port: Option<i64>,
+    /// Linux: Windows-версия LiveSplit через Proton вместо LiveSplit для Linux (`liveSplitProton`).
+    pub proton: bool,
 }
 
 /// Отмена установки (`AbortController`): сигнал для ожиданий и признак для итога.
@@ -268,6 +279,7 @@ pub struct ToolService {
     live_split_splits: LiveSplitSplits,
     runner: Arc<dyn ToolRunner>,
     clock: Clock,
+    wipe_user_data: bool,
     busy_with: Mutex<Option<String>>,
     job: Mutex<Option<Arc<InstallJob>>>,
 }
@@ -320,6 +332,7 @@ impl ToolService {
                 .runner
                 .unwrap_or_else(|| Arc::new(UnavailableToolRunner)),
             clock: options.clock.unwrap_or_else(system_clock),
+            wipe_user_data: options.wipe_user_data,
             logger,
             busy_with: Mutex::new(None),
             job: Mutex::new(None),
@@ -421,11 +434,47 @@ impl ToolService {
             "installPath",
             jv::prop(&installed, "installPath"),
         );
+        // Linux: LiveSplit для Linux не поставлен или старый — LiveSplit тоже обновляется.
+        let native_outdated = self.with_native(tool_id) && !self.is_current(LIVESPLIT_NATIVE);
         base.insert(
             "updateAvailable".to_owned(),
-            json!(jv::truthy(available) && !strict_eq(version, available)),
+            json!((jv::truthy(available) && !strict_eq(version, available)) || native_outdated),
         );
         Value::Object(base)
+    }
+
+    /// Linux и LiveSplit: программа — LiveSplit для Linux ([`LIVESPLIT_NATIVE`]), она ставится
+    /// рядом с папкой LiveSplit (сплиты, раскладки, `settings.cfg`) и вместе с ней.
+    fn with_native(&self, tool_id: &str) -> bool {
+        self.platform == Platform::Linux
+            && tool_id == LIVESPLIT_TOOL_ID
+            && self.registry.contains_key(LIVESPLIT_NATIVE)
+    }
+
+    /// Поставлена версия из манифеста.
+    fn is_current(&self, tool_id: &str) -> bool {
+        let Some(installed) = self.read_installed(tool_id) else {
+            return false;
+        };
+        let Ok(manifest) = self.manifest_of(tool_id) else {
+            return false;
+        };
+        strict_eq(
+            jv::prop(&installed, "version"),
+            jv::prop(manifest, "version"),
+        )
+    }
+
+    /// Исполняемый файл поставленного LiveSplit для Linux; нет его — `None` (запуск через Proton).
+    fn native_executable(&self) -> Option<PathBuf> {
+        let installed = self.read_installed(LIVESPLIT_NATIVE)?;
+        let root = self.install_path_of(LIVESPLIT_NATIVE).ok()?;
+        let manifest = self.manifest_of(LIVESPLIT_NATIVE).ok()?;
+        let executable = jv::prop(&installed, "executable")
+            .filter(|v| js::truthy(v))
+            .or_else(|| jv::prop(manifest, "executable"));
+        let exe = join(&[&text(&root), &path_arg(executable).ok()?]);
+        (assert_inside(&root, &exe, None).is_ok() && exe.is_file()).then_some(exe)
     }
 
     /// `readInstalled(toolId)`: `installed.json` инструмента; нет файла, он не разбирается, чужой
@@ -441,6 +490,50 @@ impl ToolService {
     /// `install(toolId, onProgress)`: `{status: "installed", version, installPath}`. Отмена
     /// ([`ToolService::cancel`]) — `CANCELLED`; ошибки файловой системы идут как есть (`Failure::Raw`).
     pub async fn install(
+        &self,
+        tool_id: &str,
+        on_progress: Option<&ProgressFn<'_>>,
+    ) -> Result<Value, Failure> {
+        if !self.with_native(tool_id) {
+            return self.install_one(tool_id, on_progress).await;
+        }
+        // Linux: установка меняет папку инструмента целиком, а в папке LiveSplit — рекорды игрока.
+        // Поэтому она ставится, только если сменилась её собственная версия; LiveSplit для Linux
+        // ставится в свою папку.
+        if self.runner.running(tool_id).is_some() {
+            return Err(DeliveryError::new(
+                Code::AlreadyRunning,
+                "Закройте инструмент перед обновлением",
+            )
+            .into());
+        }
+        let main = if self.is_current(tool_id) {
+            None
+        } else {
+            Some(self.install_one(tool_id, on_progress).await?)
+        };
+        if !self.is_current(LIVESPLIT_NATIVE) {
+            self.install_one(LIVESPLIT_NATIVE, on_progress).await?;
+        }
+        Ok(match main {
+            Some(done) => done,
+            None => {
+                let installed = self.read_installed(tool_id).unwrap_or(Value::Null);
+                let mut done = Map::new();
+                done.insert("status".to_owned(), json!("installed"));
+                set_or_remove(&mut done, "version", jv::prop(&installed, "version"));
+                set_or_remove(
+                    &mut done,
+                    "installPath",
+                    jv::prop(&installed, "installPath"),
+                );
+                Value::Object(done)
+            }
+        })
+    }
+
+    /// Установка одного инструмента (`install` 0.4.7).
+    async fn install_one(
         &self,
         tool_id: &str,
         on_progress: Option<&ProgressFn<'_>>,
@@ -593,9 +686,25 @@ impl ToolService {
 
         self.verify_files(staging, jv::prop(manifest, "files"))?;
 
-        remove_within_zone(&self.paths.root, target)?;
-        std::fs::rename(staging, target)
-            .map_err(|error| RawError::fs_with_dest(&error, "rename", staging, Some(target)))?;
+        // Прежняя версия откладывается, а не удаляется сразу: из неё в новую переносятся файлы
+        // пользователя (сплиты LiveSplit с рекордами, `settings.cfg`), а не встала новая — она
+        // возвращается на место.
+        let previous = self.set_aside(tool_id, target)?;
+        if let Err(error) = std::fs::rename(staging, target) {
+            if let Some(previous) = &previous
+                && let Err(back) = std::fs::rename(previous, target)
+            {
+                self.logger.error(&format!(
+                    "[tools] прежняя версия {tool_id} не возвращена на место, она в {}: {}",
+                    previous.display(),
+                    RawError::fs_with_dest(&back, "rename", previous, Some(target)).message
+                ));
+            }
+            return Err(RawError::fs_with_dest(&error, "rename", staging, Some(target)).into());
+        }
+        if let Some(previous) = previous {
+            self.carry_user_data(tool_id, &previous, target);
+        }
 
         self.write_installed(tool_id, manifest, target)?;
 
@@ -949,11 +1058,29 @@ impl ToolService {
             .map(str::to_owned)
             .or_else(|| (self.platform == Platform::Linux).then(|| "ghosting-renewed".to_owned()));
         let is_livesplit = tool_id == LIVESPLIT_TOOL_ID;
-        let (args, preset) = if is_livesplit {
+        let (mut args, preset) = if is_livesplit {
             self.split_arguments(&root, game_id.as_deref(), splits_choice)
         } else {
             (Vec::new(), None)
         };
+        // Linux: LiveSplit для Linux, если он поставлен и не выбран Proton (`liveSplitProton`).
+        let native = if self.with_native(tool_id) && !options.proton {
+            let found = self.native_executable();
+            if found.is_none() {
+                self.logger.warn(
+                    "[tools] livesplit: LiveSplit для Linux не поставлен — запуск через Proton (обновите LiveSplit)",
+                );
+            }
+            found
+        } else {
+            None
+        };
+        if native.is_some() {
+            // Пути Windows-версии (`splits\maps\maps.lss`) — относительно папки LiveSplit, она же рабочая.
+            for arg in &mut args {
+                *arg = arg.replace('\\', "/");
+            }
+        }
         if is_livesplit
             && let Some(port) = options.server_port
             && let Err(error) = self.live_split_splits.enable_server(&root, port)
@@ -974,8 +1101,23 @@ impl ToolService {
             executable: NodePath::new(Platform::Win32, "").basename(&executable_name),
             env: None,
             font_profile: None,
+            native: false,
         };
-        if self.platform == Platform::Linux {
+        if let Some(native_exe) = native {
+            // Настройки — `settings.cfg` папки LiveSplit (как у Windows-версии и у неё же под Proton:
+            // хоткеи, недавние сплиты и TCP-сервер общие). Права на чтение памяти игр выдаёт
+            // запускающий (раннер), поэтому LiveSplit сам их не просит и не перезапускается.
+            request.executable = native_exe
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            request.exe = native_exe;
+            request.native = true;
+            request.env = Some(vec![
+                ("LIVESPLIT_CONFIG_DIR".to_owned(), text(&root)),
+                ("LIVESPLIT_NO_ELEVATE".to_owned(), "1".to_owned()),
+            ]);
+        } else if self.platform == Platform::Linux {
             if is_livesplit {
                 request.font_profile = Some("livesplit".to_owned());
                 // Исправления компонентов под Wine. Без них LiveSplit всё равно запускается, поэтому
@@ -1062,13 +1204,188 @@ impl ToolService {
             .into());
         }
         let target = self.install_path_of(tool_id)?;
+        if self.with_native(tool_id) {
+            let native = self.install_path_of(LIVESPLIT_NATIVE)?;
+            if native.exists() {
+                remove_within_zone(&self.paths.root, &native)?;
+                self.logger.info(&format!(
+                    "[tools] {LIVESPLIT_NATIVE} удалён: {}",
+                    native.display()
+                ));
+            }
+        }
         if !target.exists() {
             return Ok(json!({"status": "not-installed"}));
         }
-        remove_within_zone(&self.paths.root, &target)?;
-        self.logger
-            .info(&format!("[tools] {tool_id} удалён: {}", target.display()));
+        if self.only_user_data_left(tool_id, &target) {
+            return Ok(json!({"status": "not-installed"}));
+        }
+        if self.user_data(tool_id, &target).is_empty() {
+            remove_within_zone(&self.paths.root, &target)?;
+            self.logger
+                .info(&format!("[tools] {tool_id} удалён: {}", target.display()));
+            return Ok(json!({"status": "removed"}));
+        }
+        // Сплиты с рекордами и настройки остаются в папке инструмента: без `installed.json` он не
+        // установлен, а следующая установка перенесёт их в новую версию.
+        if let Some(previous) = self.set_aside(tool_id, &target)? {
+            node_fs::mkdir_recursive(&target)?;
+            self.carry_user_data(tool_id, &previous, &target);
+        }
+        self.logger.info(&format!(
+            "[tools] {tool_id} удалён, сплиты и настройки оставлены: {}",
+            target.display()
+        ));
         Ok(json!({"status": "removed"}))
+    }
+
+    /// Файлы пользователя ([`user_data`]); с `wipe_user_data` (0.4.7) их нет.
+    fn user_data(&self, tool_id: &str, root: &Path) -> Vec<PathBuf> {
+        if self.wipe_user_data {
+            return Vec::new();
+        }
+        user_data(tool_id, root)
+    }
+
+    /// После удаления с оставленными сплитами: ни `installed.json`, ни исполняемого файла, только
+    /// файлы пользователя — инструмент не установлен, удалять нечего.
+    fn only_user_data_left(&self, tool_id: &str, target: &Path) -> bool {
+        if self.user_data(tool_id, target).is_empty() || self.read_installed(tool_id).is_some() {
+            return false;
+        }
+        let Ok(manifest) = self.manifest_of(tool_id) else {
+            return false;
+        };
+        let Ok(executable) = path_arg(jv::prop(manifest, "executable")) else {
+            return false;
+        };
+        std::fs::symlink_metadata(target.join(executable)).is_err()
+    }
+
+    /// Откладывает папку инструмента в `.hlsr/staging/tool-<id>-previous-<мс>`; папки нет — `None`.
+    fn set_aside(&self, tool_id: &str, target: &Path) -> Result<Option<PathBuf>, Failure> {
+        if std::fs::symlink_metadata(target).is_err() {
+            return Ok(None);
+        }
+        node_fs::mkdir_recursive(&self.paths.staging)?;
+        let previous = self
+            .paths
+            .staging
+            .join(format!("tool-{tool_id}-previous-{}", (self.clock)()));
+        assert_inside(&self.paths.root, &previous, None)?;
+        std::fs::rename(target, &previous)
+            .map_err(|error| RawError::fs_with_dest(&error, "rename", target, Some(&previous)))?;
+        Ok(Some(previous))
+    }
+
+    /// Переносит файлы пользователя ([`user_data`]) из отложенной папки в `target` поверх
+    /// одноимённых файлов архива и удаляет отложенную. Не перенеслось что-то — отложенная папка
+    /// целиком уходит в `Backups/` (из `.hlsr/staging` её убрала бы чистка), установка не падает.
+    fn carry_user_data(&self, tool_id: &str, previous: &Path, target: &Path) {
+        let mut failed = Vec::new();
+        for rel in self.user_data(tool_id, previous) {
+            merge_into(&previous.join(&rel), &target.join(&rel), &mut failed);
+        }
+        if failed.is_empty() {
+            if let Err(error) = remove_within_zone(&self.paths.root, previous) {
+                self.logger.warn(&format!(
+                    "[tools] прежняя версия {tool_id} не удалена: {error}"
+                ));
+            }
+            return;
+        }
+        let stamp = iso_from_ms((self.clock)()).replace(':', "-");
+        let backup = self.paths.backups.join(format!("{tool_id}-{stamp}"));
+        let kept = node_fs::mkdir_recursive(&self.paths.backups)
+            .map_err(|error| error.message)
+            .and_then(|()| {
+                std::fs::rename(previous, &backup).map_err(|error| {
+                    RawError::fs_with_dest(&error, "rename", previous, Some(&backup)).message
+                })
+            });
+        let place = match kept {
+            Ok(()) => backup.display().to_string(),
+            Err(error) => format!("{} ({error})", previous.display()),
+        };
+        self.logger.error(&format!(
+            "[tools] не все файлы пользователя {tool_id} перенесены ({}), прежняя папка сохранена: {place}",
+            failed.join("; ")
+        ));
+    }
+}
+
+/// Файлы пользователя в папке инструмента, пути от её корня. У LiveSplit это `settings.cfg`,
+/// папка `splits` (сплиты игр с рекордами и историей попыток, раскладки) и `.lss`/`.lsl` в любом
+/// другом месте папки; у остальных инструментов их нет. Символьные ссылки не обходятся.
+fn user_data(tool_id: &str, root: &Path) -> Vec<PathBuf> {
+    if tool_id != LIVESPLIT_TOOL_ID {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for name in ["settings.cfg", "splits"] {
+        if std::fs::symlink_metadata(root.join(name)).is_ok() {
+            found.push(PathBuf::from(name));
+        }
+    }
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&rel)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = rel.join(entry.file_name());
+            if name == Path::new("splits") {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                pending.push(name);
+            } else if kind.is_file()
+                && name.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("lss") || ext.eq_ignore_ascii_case("lsl")
+                })
+            {
+                found.push(name);
+            }
+        }
+    }
+    found
+}
+
+/// `from` поверх `to`: файл заменяет одноимённый, папка сливается (файлы архива, которых у
+/// пользователя нет, остаются). Что не перенеслось — в `failed`.
+fn merge_into(from: &Path, to: &Path, failed: &mut Vec<String>) {
+    let Ok(meta) = std::fs::symlink_metadata(from) else {
+        return;
+    };
+    let target_meta = std::fs::symlink_metadata(to).ok();
+    if meta.is_dir() && target_meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+        let Ok(entries) = std::fs::read_dir(from) else {
+            failed.push(from.display().to_string());
+            return;
+        };
+        for entry in entries.flatten() {
+            merge_into(&entry.path(), &to.join(entry.file_name()), failed);
+        }
+        return;
+    }
+    // Файл поверх файла `rename` заменяет сам (и на Windows), не перенёсся — файл архива на месте.
+    // Убирать заранее приходится только другое: папку на месте файла или файл на месте папки.
+    let cleared = match target_meta {
+        Some(target) if target.is_dir() => std::fs::remove_dir_all(to),
+        Some(_) if meta.is_dir() => std::fs::remove_file(to),
+        _ => Ok(()),
+    };
+    let moved = cleared
+        .and_then(|()| match to.parent() {
+            Some(parent) => std::fs::create_dir_all(parent),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(from, to));
+    if let Err(error) = moved {
+        failed.push(format!("{}: {error}", from.display()));
     }
 }
 

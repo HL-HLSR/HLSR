@@ -151,7 +151,9 @@ impl GameActions {
         relative: Option<&str>,
         create: bool,
     ) -> Result<PathBuf, Failure> {
-        let install_path = self.install_path_of(game_id)?;
+        let base_install_path = self.install_path_of(game_id)?;
+        let install_path =
+            manifests::effective_game_root(game_id, &base_install_path, self.platform);
         let Some(relative) = relative.filter(|relative| !relative.is_empty()) else {
             return Ok(install_path);
         };
@@ -210,12 +212,29 @@ impl GameActions {
         Ok(json!({"opened": target.to_string_lossy()}))
     }
 
-    /// `openScreenshotsFolder(rawGameId)`: `{opened, created: true}`; папки нет — создаётся.
-    pub async fn open_screenshots_folder(&self, raw: &Value) -> Result<Value, Failure> {
+    /// `openScreenshotsFolder(rawGameId, episode?)`: `{opened, created: true}`; папки нет —
+    /// создаётся. Выбран эпизод Ghosting (`ep1`/`ep2`) — его папка мода: скриншоты движок пишет
+    /// туда, где идёт игра (просьба владельца 27.11).
+    pub async fn open_screenshots_folder(
+        &self,
+        raw: &Value,
+        episode: Option<&str>,
+    ) -> Result<Value, Failure> {
         let game_id = self.resolve_game_id(raw)?;
-        let screenshots = manifests::local_config_of(&game_id)
-            .map(|config| config.screenshots_path)
-            .filter(|path| !path.is_empty());
+        let episode_folder = match episode {
+            Some(id) if game_id == "ghosting-renewed" => {
+                let Some(found) = crate::episodes::EPISODES.iter().find(|e| e.id == id) else {
+                    return Err(DeliveryError::new(Code::PathInvalid, "Неизвестный эпизод").into());
+                };
+                Some(format!("{}/screenshots", found.dir))
+            }
+            _ => None,
+        };
+        let screenshots = episode_folder.or_else(|| {
+            manifests::local_config_of(&game_id)
+                .map(|config| config.screenshots_path.to_owned())
+                .filter(|path| !path.is_empty())
+        });
         let Some(screenshots) = screenshots else {
             return Err(DeliveryError::new(
                 Code::PathInvalid,
@@ -223,7 +242,7 @@ impl GameActions {
             )
             .into());
         };
-        let target = self.resolve_open_target(&game_id, Some(screenshots), true)?;
+        let target = self.resolve_open_target(&game_id, Some(&screenshots), true)?;
         self.open_path(&target).await?;
         Ok(json!({"opened": target.to_string_lossy(), "created": true}))
     }
