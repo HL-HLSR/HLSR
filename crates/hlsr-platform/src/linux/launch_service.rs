@@ -208,6 +208,7 @@ struct NativeLinuxStarted {
     executable_path: PathBuf,
     root: PathBuf,
     renderer: &'static str,
+    can_fallback_opengl: bool,
 }
 
 /// Единый итог старта до проверки раннего выхода и регистрации процесса.
@@ -219,6 +220,7 @@ struct LaunchedProcess {
     host_process: bool,
     early_exit_subject: &'static str,
     summary: String,
+    can_fallback_opengl: bool,
 }
 
 /// План запуска GoldSrc (`goldSrcLaunch`).
@@ -739,6 +741,7 @@ impl LaunchService {
                     "Proton {}, префикс {}",
                     started.launch.proton.name, started.launch.prefix
                 ),
+                can_fallback_opengl: false,
             }
         } else if native_linux {
             let started = self
@@ -749,7 +752,8 @@ impl LaunchService {
                     config,
                     episode,
                     &installed,
-                    settings,
+                    settings.clone(),
+                    false,
                 )
                 .await?;
             LaunchedProcess {
@@ -764,6 +768,7 @@ impl LaunchService {
                     started.renderer,
                     started.root.to_string_lossy()
                 ),
+                can_fallback_opengl: started.can_fallback_opengl,
             }
         } else {
             let started = self
@@ -774,7 +779,7 @@ impl LaunchService {
                     config,
                     episode,
                     &installed,
-                    settings,
+                    settings.clone(),
                 )
                 .await?;
             LaunchedProcess {
@@ -788,20 +793,94 @@ impl LaunchService {
                     "Proton {}, префикс {}",
                     started.launch.proton.name, started.launch.prefix
                 ),
+                can_fallback_opengl: false,
             }
         };
-        let child = launched.child.clone();
-        tokio::time::sleep(self.inner.start_check).await;
-        let subject = launched.early_exit_subject;
-        let early = match child.exit_state() {
-            Some(ChildExit::Error(error)) => Some(error.message),
-            Some(ChildExit::Exit {
-                code: Some(code), ..
-            }) => Some(format!(
-                "{subject} завершился сразу после запуска (код {code})"
-            )),
-            _ => None,
+        let mut launched = launched;
+        let wait_early_exit = |child: Child, wait_for: Duration, subject: &'static str| async move {
+            let exit_state = if wait_for.is_zero() {
+                child.exit_state()
+            } else {
+                match tokio::time::timeout(wait_for, child.ended()).await {
+                    Ok(exit) => Some(exit),
+                    Err(_) => child.exit_state(),
+                }
+            };
+            match exit_state {
+                Some(ChildExit::Error(error)) => Some(error.message),
+                Some(ChildExit::Exit {
+                    code: Some(code), ..
+                }) => Some(format!(
+                    "{subject} завершился сразу после запуска (код {code})"
+                )),
+                Some(ChildExit::Exit {
+                    signal: Some(signal),
+                    ..
+                }) => Some(format!(
+                    "{subject} завершился сразу после запуска (сигнал {signal})"
+                )),
+                _ => None,
+            }
         };
+        let initial_wait = if launched.can_fallback_opengl
+            && self.inner.start_check >= Duration::from_millis(500)
+        {
+            self.inner.start_check.max(Duration::from_millis(3000))
+        } else {
+            self.inner.start_check
+        };
+        let mut early = wait_early_exit(
+            launched.child.clone(),
+            initial_wait,
+            launched.early_exit_subject,
+        )
+        .await;
+        if early.is_some()
+            && native_linux
+            && launched.can_fallback_opengl
+            && self
+                .game_log_file(game_id)
+                .as_deref()
+                .is_some_and(log_indicates_vulkan_failure)
+        {
+            self.inner.logger.warn(
+                "[launch] Vulkan (DXVK) завершился с ошибкой на старте — автоматически переключаюсь на OpenGL",
+            );
+            let started = self
+                .start_native_linux_source(
+                    game_id,
+                    install_root,
+                    base,
+                    config,
+                    episode,
+                    &installed,
+                    settings,
+                    true,
+                )
+                .await?;
+            launched = LaunchedProcess {
+                child: started.child,
+                executable_path: started.executable_path,
+                dependencies: None,
+                packs: None,
+                host_process: false,
+                early_exit_subject: "Игра",
+                summary: format!(
+                    "нативный Linux ({}), {}",
+                    started.renderer,
+                    started.root.to_string_lossy()
+                ),
+                can_fallback_opengl: false,
+            };
+            early = wait_early_exit(
+                launched.child.clone(),
+                self.inner.start_check,
+                launched.early_exit_subject,
+            )
+            .await;
+        }
+        let child = launched.child.clone();
+        let subject = launched.early_exit_subject;
         let pid = child.pid();
         if let Some(message) = early.or_else(|| {
             pid.is_none()
@@ -1821,6 +1900,7 @@ impl LaunchService {
         episode: Option<&str>,
         installed: &Value,
         settings: Option<Value>,
+        force_opengl: bool,
     ) -> Result<NativeLinuxStarted, Failure> {
         let linux_root = manifests::native_linux_root(install_path)
             .unwrap_or_else(|| install_path.to_path_buf());
@@ -1847,16 +1927,25 @@ impl LaunchService {
             launch_args::merge_launch_arguments(&trusted, settings.as_ref().unwrap_or(&null));
         merged_argv.extend(user_args);
 
-        let mut use_opengl = false;
+        let mut use_opengl = force_opengl;
+        let mut explicit_renderer = force_opengl;
         let mut game_argv = Vec::with_capacity(merged_argv.len());
         for arg in merged_argv {
             if arg.eq_ignore_ascii_case("--opengl") || arg.eq_ignore_ascii_case("-gl") {
                 use_opengl = true;
+                explicit_renderer = true;
             } else if arg.eq_ignore_ascii_case("--vulkan") || arg.eq_ignore_ascii_case("-vk") {
-                use_opengl = false;
+                if !force_opengl {
+                    use_opengl = false;
+                    explicit_renderer = true;
+                }
             } else {
                 game_argv.push(arg);
             }
+        }
+        let has_opengl = has_native_opengl_lib(&linux_root);
+        if use_opengl {
+            ensure_native_opengl_symlink(&linux_root);
         }
 
         let empty = json!({});
@@ -1880,6 +1969,13 @@ impl LaunchService {
                 .warn(&format!("[launch] язык не применён: {}", error.message));
         }
         self.sync_native_linux_configs(install_path, &linux_root, base.game_directory);
+        if let Err(error) =
+            hlsr_delivery::linux_runtime::sync_missing_saves(install_path, &linux_root)
+        {
+            self.inner.logger.warn(&format!(
+                "[launch] не удалось синхронизировать сейвы в нативную сборку: {error}"
+            ));
+        }
         self.prepare_configs(game_id, &linux_root, base, settings.as_ref());
         if let Some(episode) = episode {
             let stock = self.ghosting_stock_of(game_id, installed);
@@ -1945,6 +2041,11 @@ impl LaunchService {
         }
         ld_parts.push(bin_dir.to_string_lossy().into_owned());
         ld_parts.push(bin_dir.join("compat32").to_string_lossy().into_owned());
+        if let Some(fallback_dir) =
+            hlsr_delivery::linux_runtime::prepare_compat32_fallback(&linux_root)
+        {
+            ld_parts.push(fallback_dir.to_string_lossy().into_owned());
+        }
         if let Some(existing) = existing_ld {
             ld_parts.push(existing);
         }
@@ -2076,10 +2177,15 @@ impl LaunchService {
                     file_options.mode(0o600);
                 }
                 let mut file = file_options.open(&log_file)?;
+                let renderer_label = if force_opengl {
+                    "opengl, fallback after vulkan error"
+                } else {
+                    renderer
+                };
                 std::io::Write::write_all(
                     &mut file,
                     format!(
-                        "# {} native-linux ({renderer}): {executable_text} {}\n",
+                        "# {} native-linux ({renderer_label}): {executable_text} {}\n",
                         js::iso_string((self.inner.now)()),
                         game_argv.join(" ")
                     )
@@ -2113,6 +2219,7 @@ impl LaunchService {
             executable_path: executable,
             root: linux_root,
             renderer,
+            can_fallback_opengl: !explicit_renderer && !use_opengl && has_opengl,
         })
     }
 
@@ -2314,4 +2421,55 @@ impl LaunchService {
         }
         json!({"ok": true, "code": null})
     }
+}
+
+const VULKAN_FAILURE_MARKERS: &[&str] = &[
+    "dxvk::dxvkerror",
+    "failed to initialize dxvk",
+    "failed to load vulkan",
+    "failed to create vulkan",
+    "dxvk: no adapters found",
+    "dxvkinstance::enumadapters",
+    "capable setup is required",
+    "installed vulkan doesn't implement",
+    "failed to dlopen libdxvk_d3d9.so",
+    "wsi: failed to get instance extensions",
+    "could not load vulkan",
+];
+
+fn text_indicates_vulkan_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    VULKAN_FAILURE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn log_indicates_vulkan_failure(log_path: &Path) -> bool {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(log_path) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    let _ = file.take(64 * 1024).read_to_end(&mut buf);
+    text_indicates_vulkan_failure(&String::from_utf8_lossy(&buf))
+}
+
+fn has_native_opengl_lib(linux_root: &Path) -> bool {
+    let bin = linux_root.join("bin");
+    bin.join("opengl").join("libtogl.so").exists() || bin.join("libtogl_opengl.so").is_file()
+}
+
+fn ensure_native_opengl_symlink(linux_root: &Path) {
+    #[cfg(unix)]
+    {
+        let bin = linux_root.join("bin");
+        let opengl_dir = bin.join("opengl");
+        let opengl_lib = opengl_dir.join("libtogl.so");
+        if !opengl_lib.exists() && bin.join("libtogl_opengl.so").is_file() {
+            let _ = std::fs::create_dir_all(&opengl_dir);
+            let _ = std::os::unix::fs::symlink(Path::new("../libtogl_opengl.so"), &opengl_lib);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = linux_root;
 }

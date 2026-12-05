@@ -384,9 +384,9 @@
       },
       {
         "file": "config/tools/livesplit.manifest.json",
-        "fileSha256": "5059b5d4da2970d0de6ed05bd058ff5071aa1536a9134c8c92f9ebb606f8f9f4",
-        "canonicalSha256": "75e6daaf09019c0cf1407ba1068bfe9aa7e5b9d10bddc3e148ce390c17887b95",
-        "canonicalLength": 425
+        "fileSha256": "9ec216e4ae2d9ead5692d582020ec6368c027cc37ff8bf0d557bc266149c174f",
+        "canonicalSha256": "810a454f6b0398a62433fb01dc4a72438bfac6635feb938148d532b253400396",
+        "canonicalLength": 429
       },
       {
         "file": "config/saves/hl1-practice-saves.manifest.json",

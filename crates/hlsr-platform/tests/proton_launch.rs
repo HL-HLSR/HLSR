@@ -2250,3 +2250,132 @@ async fn ghosting_native_linux_sibling_syncs_episodes_case_and_linux_binaries() 
     );
     assert!(hlsr_delivery::episodes::pending_sync(Some(win_install.as_path())).is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ghosting_native_linux_falls_back_to_opengl_after_dxvk_abort() {
+    use std::io::Write as _;
+
+    struct VulkanCrashSpawner {
+        calls: Mutex<Vec<NativeCall>>,
+        controllers: Mutex<Vec<hlsr_platform::spawn::ChildController>>,
+    }
+
+    impl Spawner for VulkanCrashSpawner {
+        fn spawn(&self, command: &str, args: &[String], options: SpawnOptions) -> Child {
+            let call = NativeCall {
+                command: command.to_owned(),
+                args: args.to_vec(),
+                cwd: options.cwd,
+                env: options.env,
+            };
+            let attempt = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(call.clone());
+                calls.len()
+            };
+            let (child, controller) =
+                Child::new(Some(900 + attempt as u32), Arc::new(Signals::default()));
+            controller.spawned();
+            if call.env.contains_key("DXVK_WSI_DRIVER") {
+                if let hlsr_platform::spawn::Stdio::Log(mut file) = options.stdio {
+                    let _ = writeln!(
+                        file,
+                        "terminate called after throwing an instance of 'dxvk::DxvkError'"
+                    );
+                }
+                controller.exit(None, Some("SIGABRT"));
+            }
+            self.controllers.lock().unwrap().push(controller);
+            child
+        }
+    }
+
+    let root = Root::new("hlsr-native-vk-fallback-");
+    let install = root.path.join("ghosting-renewed");
+    write_file(&install.join("hl2_linux"), "#!/bin/sh\n", Some(0o755));
+    write_file(
+        &install.join("bin/libtogl_opengl.so"),
+        "ELF-OGL",
+        Some(0o755),
+    );
+    write_file(
+        &install.join("ghostingmod/gameinfo.txt"),
+        "\"GameInfo\"\n{\nSteamAppId 243730\n}\n",
+        None,
+    );
+
+    let spawner = Arc::new(VulkanCrashSpawner {
+        calls: Mutex::default(),
+        controllers: Mutex::default(),
+    });
+    let service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(FakeDelivery {
+            install: Some(install.clone()),
+            registered: Mutex::default(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        spawner: Some(spawner.clone()),
+        host_env: Some(Env::new()),
+        logs_dir: Some(root.path.join("logs")),
+        settings_store: Some(Arc::new(FakeSettings {
+            settings: Mutex::new(json!({})),
+            fail_save: AtomicBool::new(false),
+            events: Arc::default(),
+            file: None,
+        })),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        start_check: Some(Duration::from_millis(50)),
+        ..LaunchServiceOptions::default()
+    });
+
+    service
+        .launch("ghosting-renewed")
+        .await
+        .expect("fallback to opengl should succeed");
+
+    let calls = spawner.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "expected vulkan attempt + opengl fallback");
+    assert!(calls[0].env.contains_key("DXVK_WSI_DRIVER"));
+    assert!(!calls[1].env.contains_key("DXVK_WSI_DRIVER"));
+    assert!(
+        calls[1].env["LD_LIBRARY_PATH"].starts_with(&format!(
+            "{}:",
+            install.join("bin/opengl").to_string_lossy()
+        )),
+        "{}",
+        calls[1].env["LD_LIBRARY_PATH"]
+    );
+    assert!(install.join("bin/opengl/libtogl.so").exists());
+
+    // Явный --vulkan отключает автопереход на OpenGL и отдаёт ошибку с сигналом SIGABRT.
+    let explicit_spawner = Arc::new(VulkanCrashSpawner {
+        calls: Mutex::default(),
+        controllers: Mutex::default(),
+    });
+    let explicit_service = LaunchService::new(LaunchServiceOptions {
+        delivery: Some(Arc::new(FakeDelivery {
+            install: Some(install.clone()),
+            registered: Mutex::default(),
+        })),
+        processes: Some(Arc::new(FakeProcesses::default())),
+        spawner: Some(explicit_spawner.clone()),
+        host_env: Some(Env::new()),
+        logs_dir: Some(root.path.join("logs-explicit")),
+        settings_store: Some(Arc::new(FakeSettings {
+            settings: Mutex::new(json!({ "launchArgs": "--vulkan" })),
+            fail_save: AtomicBool::new(false),
+            events: Arc::default(),
+            file: None,
+        })),
+        steam_locator: Some(FakeSteam::new("/steam", true)),
+        start_check: Some(Duration::from_millis(50)),
+        ..LaunchServiceOptions::default()
+    });
+    let err = explicit_service
+        .launch("ghosting-renewed")
+        .await
+        .expect_err("explicit --vulkan should not fallback");
+    assert!(err.message.contains("SIGABRT"), "{}", err.message);
+    assert_eq!(explicit_spawner.calls.lock().unwrap().len(), 1);
+}

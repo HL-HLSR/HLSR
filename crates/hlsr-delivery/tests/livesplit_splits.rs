@@ -494,3 +494,102 @@ fn ghosting_gets_asl_and_millisecond_timer() {
     );
     assert!(!service.timer_milliseconds(&layout).unwrap());
 }
+
+/// `System.Runtime.CompilerServices.Unsafe.dll` 6.0.0.0 в ресурсах совпадает с закреплённым sha256.
+#[test]
+fn bundled_unsafe_dll_matches_pinned_sha256() {
+    let file = hlsr_core::paths::Resources::detect()
+        .dir()
+        .join(splits::COMPONENTS_DIRECTORY)
+        .join(live_split_fixes::UNSAFE_DLL);
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    assert_eq!(sha256_hex(&bytes), live_split_fixes::UNSAFE_DLL_SHA256);
+}
+
+/// Восстановление `LiveSplit.exe.config` и `System.Runtime.CompilerServices.Unsafe.dll` чинит
+/// устаревшую сборку, лишнюю копию в `Components/`, разбитые `<assemblyBinding>` и не откатывает
+/// более новую ручную версию (`6.0.3.0`).
+#[test]
+fn repair_runtime_bindings_fixes_stale_dll_split_config_and_keeps_newer() {
+    let resources = hlsr_core::paths::Resources::detect();
+    let temp = tempfile::tempdir().unwrap();
+    let ls = temp.path();
+    std::fs::create_dir_all(ls.join("Components")).unwrap();
+    std::fs::write(ls.join("LiveSplit.Core.dll"), b"core").unwrap();
+    std::fs::write(ls.join(live_split_fixes::UNSAFE_DLL), b"old-4.0.4.1").unwrap();
+    std::fs::write(
+        ls.join("Components").join(live_split_fixes::UNSAFE_DLL),
+        b"stray",
+    )
+    .unwrap();
+    let split_config = concat!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n",
+        "<configuration>\r\n",
+        "  <startup><supportedRuntime version=\"v4.0\" sku=\".NETFramework,Version=v4.8.1\" /></startup>\r\n",
+        "  <runtime>\r\n",
+        "    <loadFromRemoteSources enabled=\"true\" />\r\n",
+        "    <assemblyBinding xmlns=\"urn:schemas-microsoft-com:asm.v1\">\r\n",
+        "      <dependentAssembly>\r\n",
+        "        <assemblyIdentity name=\"System.Memory\" publicKeyToken=\"cc7b13ffcd2ddd51\" culture=\"neutral\" />\r\n",
+        "        <bindingRedirect oldVersion=\"0.0.0.0-4.0.1.1\" newVersion=\"4.0.1.1\" />\r\n",
+        "      </dependentAssembly>\r\n",
+        "    </assemblyBinding>\r\n",
+        "    <assemblyBinding xmlns=\"urn:schemas-microsoft-com:asm.v1\">\r\n",
+        "      <dependentAssembly>\r\n",
+        "        <assemblyIdentity name=\"System.Runtime.CompilerServices.Unsafe\" publicKeyToken=\"b03f5f7f11d50a3a\" culture=\"neutral\" />\r\n",
+        "        <bindingRedirect oldVersion=\"0.0.0.0-4.0.4.1\" newVersion=\"4.0.4.1\" />\r\n",
+        "      </dependentAssembly>\r\n",
+        "    </assemblyBinding>\r\n",
+        "  </runtime>\r\n",
+        "</configuration>\r\n",
+    );
+    std::fs::write(ls.join(live_split_fixes::LIVESPLIT_CONFIG), split_config).unwrap();
+
+    let fixed = live_split_fixes::repair_runtime_bindings(ls, resources.dir()).unwrap();
+    assert_eq!(
+        fixed,
+        [
+            "Components/System.Runtime.CompilerServices.Unsafe.dll",
+            "LiveSplit.exe.config",
+            "System.Runtime.CompilerServices.Unsafe.dll",
+        ]
+    );
+    assert!(
+        !ls.join("Components")
+            .join(live_split_fixes::UNSAFE_DLL)
+            .exists()
+    );
+    let dll_bytes = std::fs::read(ls.join(live_split_fixes::UNSAFE_DLL)).unwrap();
+    assert_eq!(sha256_hex(&dll_bytes), live_split_fixes::UNSAFE_DLL_SHA256);
+    let cfg = std::fs::read_to_string(ls.join(live_split_fixes::LIVESPLIT_CONFIG)).unwrap();
+    assert_eq!(cfg.matches("<assemblyBinding").count(), 1);
+    assert!(
+        cfg.contains("newVersion=\"4.0.1.1\""),
+        "сохранён старый System.Memory"
+    );
+    assert!(cfg.contains("newVersion=\"6.0.0.0\""));
+
+    // Повторный запуск ничего не перезаписывает.
+    assert!(
+        live_split_fixes::repair_runtime_bindings(ls, resources.dir())
+            .unwrap()
+            .is_empty()
+    );
+
+    // Более новую ручную версию (6.0.3.0) лаунчер не откатывает.
+    let newer_cfg = cfg.replace(
+        "oldVersion=\"0.0.0.0-6.0.0.0\" newVersion=\"6.0.0.0\"",
+        "oldVersion=\"0.0.0.0-6.0.3.0\" newVersion=\"6.0.3.0\"",
+    );
+    std::fs::write(ls.join(live_split_fixes::LIVESPLIT_CONFIG), &newer_cfg).unwrap();
+    std::fs::write(ls.join(live_split_fixes::UNSAFE_DLL), b"custom-6.0.3.0").unwrap();
+    assert!(
+        live_split_fixes::repair_runtime_bindings(ls, resources.dir())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        std::fs::read(ls.join(live_split_fixes::UNSAFE_DLL)).unwrap(),
+        b"custom-6.0.3.0"
+    );
+}

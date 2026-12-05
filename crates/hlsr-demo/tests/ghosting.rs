@@ -1259,3 +1259,261 @@ fn real_ffmpeg_takes_game_frames() {
     );
     assert_restored(&s, "настоящий FFmpeg");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_ghosting_uses_hl2_linux_client_so_and_xvfb_without_registry() {
+    use hlsr_demo::game_render::WinRegistry;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let install = dir.join("game");
+    let mod_dir = install.join("ghostingmod");
+    fs::create_dir_all(mod_dir.join("bin")).unwrap();
+    fs::write(install.join("hl2_linux"), b"ELF").unwrap();
+    let mut client = Vec::new();
+    for s in PROTOCOL_2 {
+        client.extend_from_slice(s.as_bytes());
+        client.push(0);
+    }
+    fs::write(mod_dir.join("bin").join("client.so"), client).unwrap();
+    let segments: Vec<Value> = RUN_DURATIONS
+        .iter()
+        .enumerate()
+        .map(|(i, d)| json!({"map": if i < 4 { "m1" } else { "m2" }, "duration": d}))
+        .collect();
+    let playlist =
+        common::write_ghosting_run(&mod_dir.join("demos"), "run1", &json!(segments), &json!({}));
+    let item = describe_playlist(&playlist, "run1");
+    let jobs_root = dir.join("jobs");
+    let job_dir = jobs_root.join("11223344aabbccdd");
+    fs::create_dir_all(&job_dir).unwrap();
+
+    let game = Arc::new(Game {
+        mod_dir: mod_dir.clone(),
+        journal: vec![
+            "SEGMENT n=1 entry=1/5 frame=0 kind=start map=m1 start=0.000 end=2.000 timer=0.000 tick=1".into(),
+            "DONE frames=60 segments=1 fps=60 audio=audio.wav data=intact".into(),
+        ],
+        total_frames: 60,
+        ..Game::default()
+    });
+    let factory_game = game.clone();
+    let found = install.clone();
+    let ports = Ports {
+        windows: false,
+        jobs_root: Some(jobs_root),
+        store: None,
+        logger: Arc::new(MemoryLogger::default()),
+        // WinRegistry падает на Linux при любом вызове — проверяем, что реестр не трогают.
+        registry: Box::new(WinRegistry::current_user()),
+        inspector: Box::new(NoProcesses),
+        install_path: Box::new(move || Some(found.clone())),
+        game_running: Box::new(|_| false),
+        game_busy: Box::new(|| false),
+        steam_status: Box::new(|| SteamStatus {
+            ok: true,
+            code: None,
+        }),
+        screen_size: Box::new(|| Some((3840, 2160))),
+        host_factory: Box::new(move || {
+            Box::new(FakeHost {
+                game: factory_game.clone(),
+                shared: Arc::new(Shared::default()),
+                thread: None,
+                reset_only: false,
+                stopped: false,
+                pending: None,
+                audio_reset: None,
+            }) as Box<dyn Host>
+        }),
+    };
+    let sink = Arc::new(Mutex::new(Sink::default()));
+    let spawn_sink = sink.clone();
+    let adapter = GhostingAdapter::new(ports, Arc::new(Plenty))
+        .with_timeouts(Duration::from_secs(3), Duration::from_secs(75))
+        .with_encoder(Box::new(move |_exe: &Path, _args: &[String]| {
+            Ok(Box::new(FakeEncoder(spawn_sink.clone())) as Box<dyn Encoder>)
+        }));
+
+    assert!(adapter.can_render(&item).is_ok());
+
+    let request = RenderRequest {
+        item: &item,
+        range: Range {
+            from: 0.0,
+            to: item.duration.unwrap(),
+        },
+        width: 8,
+        height: 4,
+        fps: 60,
+        audio: true,
+        keyhud: true,
+        integrity: false,
+        hud: true,
+        own_config: true,
+        own_hud: true,
+        job_dir: &job_dir,
+        ffmpeg: &fake_ffmpeg(),
+        cancel: &|| false,
+        on_progress: &|_| {},
+    };
+    let material = adapter.render(&request).unwrap();
+    assert!(material.frames.unwrap_or(0.0) > 0.0);
+
+    let launches = game.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let req = &launches[0];
+    assert_eq!(req.exe, install.join("hl2_linux"));
+    assert_eq!(req.virtual_screen, Some((8, 4)));
+    assert!(!req.mute);
+    assert!(req.args.iter().any(|a| a == "-ghrender"));
+    let env = req.env.as_ref().expect("Linux env");
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "SDL_AUDIODRIVER" && v == "dummy")
+    );
+    assert!(env.iter().any(|(k, v)| k == "SteamAppId" && v == "243730"));
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "LD_LIBRARY_PATH" && v.contains("compat32"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_render_host_runs_in_xvfb_and_stops_cleanly() {
+    use hlsr_demo::render_host::{RenderHost, has_xvfb};
+
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("env.txt");
+    let mut host = RenderHost::new(Arc::new(MemoryLogger::default()));
+    let pid = host
+        .start(&StartRequest {
+            exe: PathBuf::from("/bin/sh"),
+            cwd: temp.path().to_path_buf(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    "printf 'DISPLAY=%s\\nWAYLAND=%s\\n' \"$DISPLAY\" \"$WAYLAND_DISPLAY\" > '{}'",
+                    marker.display()
+                ),
+            ],
+            virtual_screen: Some((640, 480)),
+            env: Some(vec![
+                ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+                ("WAYLAND_DISPLAY".into(), "wayland-should-be-removed".into()),
+            ]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(pid > 0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while host.exit_code().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(host.exit_code(), Some(0));
+    host.stop(true);
+    assert_eq!(host.pending(), Some(false));
+    let recorded = fs::read_to_string(&marker).unwrap();
+    if has_xvfb() {
+        assert!(recorded.contains("DISPLAY=:"), "{recorded}");
+        assert!(recorded.contains("WAYLAND=\n"), "{recorded}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "live local hl2_linux + ffmpeg end-to-end render test"]
+fn linux_live_hl2_linux_ghosting_preview_e2e() {
+    use hlsr_demo::game_render::WinRegistry;
+    use hlsr_demo::render_host::RenderHost;
+
+    let install = std::env::var_os("HLSR_LIVE_GHOSTING_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").expect("HOME env"))
+                .join("Games/HLSR/Games/ghosting-renewed-linux")
+        });
+    let playlist = install.join("ghostingmod/demos/myrun1/run.ghplaylist");
+    let item = describe_playlist(&playlist, "myrun1");
+    let temp = tempfile::tempdir().unwrap();
+    let jobs_root = temp.path().join("jobs");
+    let job_dir = jobs_root.join("live0001");
+    fs::create_dir_all(&job_dir).unwrap();
+    let logger = Arc::new(MemoryLogger::default());
+    let host_logger = logger.clone();
+    let found = install.clone();
+    let ports = Ports {
+        windows: false,
+        jobs_root: Some(jobs_root),
+        store: None,
+        logger: logger.clone(),
+        registry: Box::new(WinRegistry::current_user()),
+        inspector: Box::new(NoProcesses),
+        install_path: Box::new(move || Some(found.clone())),
+        game_running: Box::new(|_| false),
+        game_busy: Box::new(|| false),
+        steam_status: Box::new(|| SteamStatus {
+            ok: true,
+            code: None,
+        }),
+        screen_size: Box::new(|| Some((3840, 2160))),
+        host_factory: Box::new(move || Box::new(RenderHost::new(host_logger.clone()))),
+    };
+    let adapter = GhostingAdapter::new(ports, Arc::new(Plenty));
+    adapter.can_render(&item).expect("can_render on Linux");
+
+    let located = Located {
+        ffmpeg: PathBuf::from("ffmpeg"),
+        ffprobe: PathBuf::from("ffprobe"),
+        source: "path",
+    };
+    let request = RenderRequest {
+        item: &item,
+        range: Range { from: 0.0, to: 1.5 },
+        width: 1280,
+        height: 720,
+        fps: 30,
+        audio: true,
+        keyhud: true,
+        integrity: false,
+        hud: true,
+        own_config: true,
+        own_hud: true,
+        job_dir: &job_dir,
+        ffmpeg: &located,
+        cancel: &|| false,
+        on_progress: &|_| {},
+    };
+    let material = adapter.render(&request).expect("live Linux render");
+    let Source::Video(video) = &material.video else {
+        panic!("expected video");
+    };
+    let probe = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,width,height,nb_frames",
+            "-of",
+            "json",
+            video,
+        ])
+        .output()
+        .unwrap();
+    let info: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    println!("LIVE LINUX VIDEO PROBE: {info}");
+    assert_eq!(info["streams"][0]["codec_name"], "h264");
+    assert_eq!(info["streams"][0]["width"], 1280);
+    assert_eq!(info["streams"][0]["height"], 720);
+    assert!(
+        material
+            .audio
+            .as_deref()
+            .map(Path::new)
+            .is_some_and(Path::exists)
+    );
+}

@@ -7,6 +7,21 @@
   },
   "releases": [
     {
+      "version": "0.5.4",
+      "ru": [
+        "Windows, LiveSplit: исправлен вылет при запуске с ошибкой «System.Runtime.CompilerServices.Unsafe, Version=6.0.0.0 … 0x80131040» — лаунчер автоматически восстанавливает привязки сборок в LiveSplit.exe.config и библиотеку Unsafe 6.0.0.0 перед запуском; пакет LiveSplit обновлён до 1.8.37 с объединённой секцией assemblyBinding",
+        "Linux, «Демо»: заработали предпросмотр и экспорт клипов в MP4 для ранов HL2 Ghosting Mod: Renewed (нативный hl2_linux через скрытый экран Xvfb без вывода звука в систему)",
+        "Linux, HL2 Ghosting: исправлен вылет запуска с ошибкой «Unable to load module vguimatsurface.so!» — из vguimatsurface.so убрана лишняя зависимость от libcef.so, а недостающие 32-битные библиотеки (fontconfig, freetype, expat, zlib) подставляются только при их отсутствии в системе без перекрытия системных библиотек и драйверов",
+        "О программе: обновлено описание участников команды"
+      ],
+      "en": [
+        "Windows, LiveSplit: fixed startup crash \"System.Runtime.CompilerServices.Unsafe, Version=6.0.0.0 … 0x80131040\" — the launcher now repairs LiveSplit.exe.config assembly bindings and Unsafe 6.0.0.0 automatically before launch; LiveSplit package updated to 1.8.37 with a consolidated assemblyBinding section",
+        "Linux, Demos: enabled demo preview and MP4 clip export for HL2 Ghosting Mod: Renewed runs (native hl2_linux rendered offscreen via Xvfb with silent dummy audio output)",
+        "Linux, HL2 Ghosting: fixed startup crash \"Unable to load module vguimatsurface.so!\" — removed the unused libcef.so dependency from vguimatsurface.so and added a missing-only 32-bit library fallback (fontconfig, freetype, expat, zlib) that never shadows host system libraries or GPU drivers",
+        "About: updated team member roles"
+      ]
+    },
+    {
       "version": "0.5.3",
       "ru": [
         "HL2 Ghosting: «Скачать» ставит только эпизод, выбранный в «Версии сборки». Раньше вслед за Episode One сразу начинал качаться Episode Two. Episode Two работает только вместе с Episode One: если Episode One ещё не скачан, он скачается первым",

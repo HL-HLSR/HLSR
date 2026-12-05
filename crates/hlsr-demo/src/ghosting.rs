@@ -44,6 +44,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub const GAME_ID: &str = "ghosting-renewed";
 pub const MOD: &str = "ghostingmod";
 pub const EXE: &str = "hl2.exe";
+pub const LINUX_EXE: &str = "hl2_linux";
 pub const RENDER_DIR: &str = "hlsr-render";
 pub const REGISTRY_KEY: &str = "HKCU\\Software\\Valve\\Source\\ghostingmod\\Settings";
 pub const MARKER: &str = "ghosting-render.restore.json";
@@ -51,6 +52,7 @@ pub const REG_FILE: &str = "ghosting-render.settings.reg";
 pub const UNMUTE_PENDING: &str = "ghostingUnmutePending";
 /// Профиль оценки времени ([`crate::estimate::profile`]).
 pub const PROFILE: &str = "ghosting-ghrender";
+const STEAM_APP_ID: &str = "243730";
 
 /// Что у Ghosting своё (`SPEC`). `integrity` — «GH DEMO DATA: INTACT» по выбору игрока;
 /// `ownConfig`, `ownHud` — стандартный конфиг или HUD ([`source_render::config_arguments`]).
@@ -64,6 +66,21 @@ pub const SPEC: Spec = Spec {
     label: "Ghosting",
     other_running: None,
     required: &[EXE, MOD],
+    render_root,
+    caps: &["keyhud", "audio", "integrity", "ownConfig", "ownHud"],
+};
+
+/// Спецификация нативной Linux-сборки Ghosting (`hl2_linux`, без реестра и mute Windows).
+pub const LINUX_SPEC: Spec = Spec {
+    game_id: GAME_ID,
+    image: LINUX_EXE,
+    registry_key: "",
+    marker: MARKER,
+    reg_file: REG_FILE,
+    unmute_pending: UNMUTE_PENDING,
+    label: "Ghosting",
+    other_running: None,
+    required: &[LINUX_EXE, MOD],
     render_root,
     caps: &["keyhud", "audio", "integrity", "ownConfig", "ownHud"],
 };
@@ -169,6 +186,121 @@ fn config_for(
         write().map_err(|error| with_message("JOB_FAILED", error.to_string()))?;
     }
     Ok(plan.args)
+}
+
+#[cfg(target_os = "linux")]
+fn has_linux_opengl_lib(install: &Path) -> bool {
+    let bin = install.join("bin");
+    bin.join("opengl").join("libtogl.so").exists() || bin.join("libtogl_opengl.so").is_file()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_linux_opengl_lib(_install: &Path) -> bool {
+    false
+}
+
+/// Окружение нативной Linux-сборки Ghosting (`hl2_linux`) для `-ghrender`: убирает `APPDIR`
+/// (AppImage) и переменные лаунчера, настраивает `LD_LIBRARY_PATH`/DXVK/Steam (или OpenGL
+/// при `use_opengl`) и глушит звук через `SDL_AUDIODRIVER=dummy` (в `audio.wav` движок пишет
+/// напрямую, без вывода в систему).
+fn linux_game_env(install: &Path, use_opengl: bool) -> Vec<(String, String)> {
+    let mut map: std::collections::BTreeMap<String, String> =
+        crate::render_host::child_env(std::env::vars())
+            .into_iter()
+            .collect();
+    let appdir = map.get("APPDIR").filter(|dir| !dir.is_empty()).cloned();
+    let filter_appdir = |raw: &str| -> String {
+        let Some(appdir) = appdir.as_deref() else {
+            return raw.to_owned();
+        };
+        raw.split(':')
+            .filter(|part| !part.is_empty() && !part.starts_with(appdir))
+            .collect::<Vec<_>>()
+            .join(":")
+    };
+    if appdir.is_some()
+        && let Some(path) = map.get("PATH").cloned()
+    {
+        map.insert("PATH".to_owned(), filter_appdir(&path));
+    }
+    let existing_ld = map
+        .get("LD_LIBRARY_PATH")
+        .map(|value| filter_appdir(value))
+        .filter(|value| !value.is_empty());
+
+    map.insert("LC_ALL".to_owned(), "en_US.UTF-8".to_owned());
+    map.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+    let locale_dir = install.join("bin").join("locale");
+    if locale_dir.exists() {
+        map.insert(
+            "LOCPATH".to_owned(),
+            locale_dir.to_string_lossy().into_owned(),
+        );
+    }
+    map.insert("SDL_VIDEODRIVER".to_owned(), "x11".to_owned());
+    map.insert("SDL_AUDIODRIVER".to_owned(), "dummy".to_owned());
+    map.insert("SteamAppId".to_owned(), STEAM_APP_ID.to_owned());
+    map.insert("SteamGameId".to_owned(), STEAM_APP_ID.to_owned());
+
+    let bin_dir = install.join("bin");
+    let mut ld_parts = Vec::new();
+    if use_opengl {
+        #[cfg(unix)]
+        {
+            let opengl_dir = bin_dir.join("opengl");
+            let opengl_lib = opengl_dir.join("libtogl.so");
+            if !opengl_lib.exists() && bin_dir.join("libtogl_opengl.so").is_file() {
+                let _ = fs::create_dir_all(&opengl_dir);
+                let _ = std::os::unix::fs::symlink(Path::new("../libtogl_opengl.so"), &opengl_lib);
+            }
+        }
+        ld_parts.push(bin_dir.join("opengl").to_string_lossy().into_owned());
+    }
+    ld_parts.push(bin_dir.to_string_lossy().into_owned());
+    ld_parts.push(bin_dir.join("compat32").to_string_lossy().into_owned());
+    if let Some(fallback_dir) = hlsr_delivery::linux_runtime::prepare_compat32_fallback(install) {
+        ld_parts.push(fallback_dir.to_string_lossy().into_owned());
+    }
+    if let Some(existing) = existing_ld {
+        ld_parts.push(existing);
+    }
+    map.insert("LD_LIBRARY_PATH".to_owned(), ld_parts.join(":"));
+
+    if !use_opengl {
+        if !map
+            .get("DXVK_WSI_DRIVER")
+            .is_some_and(|value| !value.is_empty())
+        {
+            map.insert("DXVK_WSI_DRIVER".to_owned(), "SDL2".to_owned());
+        }
+        if !map
+            .get("DXVK_STATE_CACHE_PATH")
+            .is_some_and(|value| !value.is_empty())
+        {
+            map.insert(
+                "DXVK_STATE_CACHE_PATH".to_owned(),
+                install.to_string_lossy().into_owned(),
+            );
+        }
+        if !map
+            .get("DXVK_LOG_PATH")
+            .is_some_and(|value| !value.is_empty())
+        {
+            map.insert("DXVK_LOG_PATH".to_owned(), "none".to_owned());
+        }
+        let dxvk_conf = install.join("dxvk.conf");
+        if dxvk_conf.exists()
+            && !map
+                .get("DXVK_CONFIG_FILE")
+                .is_some_and(|value| !value.is_empty())
+        {
+            map.insert(
+                "DXVK_CONFIG_FILE".to_owned(),
+                dxvk_conf.to_string_lossy().into_owned(),
+            );
+        }
+    }
+    map.into_iter().collect()
 }
 
 /// `moveFile(from, to)`: игра и папка заданий бывают на разных дисках.
@@ -491,13 +623,18 @@ struct Watch<'a> {
 
 impl GhostingAdapter {
     pub fn new(ports: Ports, free_space: Arc<dyn FreeSpace>) -> GhostingAdapter {
+        let spec = if ports.windows { SPEC } else { LINUX_SPEC };
         GhostingAdapter {
-            game: GameRender::new(SPEC, ports),
+            game: GameRender::new(spec, ports),
             free_space,
             spawn: Box::new(FfmpegPump::spawn),
             first_line: FIRST_LINE,
             stall: STALL,
         }
+    }
+
+    fn supported_platform(&self) -> bool {
+        self.game.windows() || cfg!(target_os = "linux")
     }
 
     /// Подмена FFmpeg (тесты).
@@ -556,7 +693,7 @@ impl GhostingAdapter {
         if item.engine != Some("source") || item.game != Some("ghosting") {
             return Err(DemoError::new("DEMO_UNSUPPORTED"));
         }
-        if !cfg!(windows) {
+        if !self.supported_platform() {
             return Err(DemoError::new("RENDER_NOT_READY"));
         }
         let install = self
@@ -700,14 +837,14 @@ impl GhostingAdapter {
         request: &RenderRequest,
         active: &mut Active,
     ) -> Result<Material, DemoError> {
-        if !cfg!(windows) {
+        if !self.supported_platform() {
             return Err(DemoError::new("RENDER_NOT_READY"));
         }
         let install = self
             .game
             .install_path()
             .ok_or_else(|| DemoError::new("GAME_NOT_INSTALLED"))?;
-        let exe = install.join(EXE);
+        let exe = install.join(self.game.spec.image);
         if !FPS.contains(&request.fps) {
             return Err(DemoError::new("COMBO_UNSUPPORTED"));
         }
@@ -781,22 +918,41 @@ impl GhostingAdapter {
             segments: segments.as_deref(),
             config: &config,
         });
-        let pid = self.game.start_host(
-            active,
-            &crate::render_host::StartRequest {
-                exe: exe.to_path_buf(),
-                cwd: install.to_path_buf(),
-                command_line: command_line(&exe_text, &args),
-                mute: true,
-                unmute_all,
-                reset_command_line: command_line(
-                    &exe_text,
-                    &reset_arguments(&format!("{out}/reset.log")),
-                ),
-                ..Default::default()
-            },
-            unmute_all,
-        )?;
+        let windows = self.game.windows();
+        let make_start = |use_opengl: bool| -> crate::render_host::StartRequest {
+            if windows {
+                crate::render_host::StartRequest {
+                    exe: exe.to_path_buf(),
+                    cwd: install.to_path_buf(),
+                    command_line: command_line(&exe_text, &args),
+                    args: args.clone(),
+                    mute: true,
+                    unmute_all,
+                    reset_command_line: command_line(
+                        &exe_text,
+                        &reset_arguments(&format!("{out}/reset.log")),
+                    ),
+                    ..Default::default()
+                }
+            } else {
+                crate::render_host::StartRequest {
+                    exe: exe.to_path_buf(),
+                    cwd: install.to_path_buf(),
+                    command_line: command_line(&exe_text, &args),
+                    args: args.clone(),
+                    virtual_screen: Some((width, height)),
+                    mute: false,
+                    unmute_all: false,
+                    reset_command_line: String::new(),
+                    env: Some(linux_game_env(install, use_opengl)),
+                    ..Default::default()
+                }
+            }
+        };
+        let start = make_start(false);
+        let pid = self
+            .game
+            .start_host(active, &start, windows && unmute_all)?;
         // Таймауты — от запуска игры.
         let started = Instant::now();
         self.game.logger().info(&format!(
@@ -810,7 +966,36 @@ impl GhostingAdapter {
             count: picked.len(),
             started,
         };
-        let journal = self.watch_ghrender(request, active, &mut pump, &watch)?;
+        let journal = match self.watch_ghrender(request, active, &mut pump, &watch) {
+            Ok(journal) => journal,
+            Err(err)
+                if !windows
+                    && err.code == "GHRENDER_UNSUPPORTED"
+                    && pump.written == 0
+                    && !mod_job_dir.join("ghrender.log").exists()
+                    && has_linux_opengl_lib(install) =>
+            {
+                self.game.logger().warn(
+                    "[demo] Ghosting -ghrender: Vulkan (DXVK) не стартовал — повторяю рендер через OpenGL",
+                );
+                self.game.stop_host(active, true);
+                let retry_start = make_start(true);
+                let retry_pid = self.game.start_host(active, &retry_start, false)?;
+                let retry_watch = Watch {
+                    mod_job_dir: &mod_job_dir,
+                    video: &video,
+                    frames_total,
+                    count: picked.len(),
+                    started: Instant::now(),
+                };
+                self.game.logger().info(&format!(
+                    "[demo] Ghosting -ghrender (OpenGL): PID {retry_pid}, {width}x{height}@{fps}, записи {}",
+                    segments.as_deref().unwrap_or("все")
+                ));
+                self.watch_ghrender(request, active, &mut pump, &retry_watch)?
+            }
+            Err(err) => return Err(err),
+        };
         // Игра после DONE выходит сама; не вышла — её закроет задание. Mute снимает перезапуск.
         let until = Instant::now() + EXIT_WAIT;
         while active.exit_code().is_none() && !active.host_closed() && Instant::now() < until {

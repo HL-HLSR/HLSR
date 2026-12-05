@@ -24,7 +24,7 @@ use hlsr_demo::goldsrc::Hl1Adapter;
 use hlsr_demo::library::GameContext;
 use hlsr_demo::render_host::RenderHost;
 use hlsr_platform::api::PlatformApi;
-use hlsr_platform::steam_locator::{LocatorOptions, SteamLocating, SteamLocator};
+use hlsr_platform::steam_locator::SteamLocating;
 use hlsr_ui::services::{ChannelService, Reply};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,15 @@ pub fn start(
         }
     };
     let free_space: Arc<dyn FreeSpace> = Arc::new(SystemFreeSpace);
+    #[cfg(windows)]
+    let steam: Arc<dyn SteamLocating> = Arc::new(hlsr_platform::steam_locator::SteamLocator::new(
+        hlsr_platform::steam_locator::LocatorOptions::default(),
+    ));
+    #[cfg(not(windows))]
+    let steam: Arc<dyn SteamLocating> =
+        Arc::new(hlsr_platform::linux::steam_locator::SteamLocator::new(
+            hlsr_platform::linux::steam_locator::LocatorOptions::default(),
+        ));
     let base = RenderBase {
         store: store.clone(),
         jobs_root: jobs_root.clone(),
@@ -81,7 +90,7 @@ pub fn start(
         games: games.clone(),
         delivery: delivery.clone(),
         platform: Arc::downgrade(platform.api()),
-        steam: Arc::new(SteamLocator::new(LocatorOptions::default())),
+        steam,
     };
     let bxtrs_override = dev_path("HLSR_DEMO_BXTRS");
     let hl1 = {
@@ -279,7 +288,7 @@ struct RenderBase {
     games: Games,
     delivery: Weak<DeliveryApi>,
     platform: Weak<PlatformApi>,
-    steam: Arc<SteamLocator>,
+    steam: Arc<dyn SteamLocating>,
 }
 
 impl RenderBase {
@@ -327,7 +336,13 @@ impl RenderBase {
                     code: status["code"].as_str().map(str::to_owned),
                 }
             }),
-            screen_size: Box::new(screen_size),
+            screen_size: Box::new(|| {
+                #[cfg(target_os = "linux")]
+                if hlsr_demo::render_host::has_xvfb() {
+                    return Some((3840, 2160));
+                }
+                screen_size()
+            }),
             host_factory: Box::new(move || Box::new(RenderHost::new(logger.clone()))),
         }
     }

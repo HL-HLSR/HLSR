@@ -2,20 +2,20 @@
   "schemaVersion": 1,
   "toolId": "livesplit",
   "channel": "stable",
-  "version": "1.0.0",
+  "version": "1.8.37",
   "enabled": true,
   "executable": "LiveSplit.exe",
   "archive": {
-    "filename": "livesplit-1.0.0.7z",
-    "size": 8363929,
-    "sha256": "6c8e091766d8b5b9107c185e379c835380f601480293b3c0b3aa920ffe87071e",
+    "filename": "livesplit-1.8.37.7z",
+    "size": 8127631,
+    "sha256": "4af1637e3c3fa64e5ec03b047f3ca1943b82a9722dae0068aef07d44dc0d25b7",
     "providers": [
       {
         "id": "hlsr-primary",
         "type": "https-direct",
         "status": "permanent",
         "priority": 10,
-        "url": "https://hlsr.pro/downloads/tools/livesplit/1.0.0/livesplit-1.0.0.7z"
+        "url": "https://hlsr.pro/downloads/tools/livesplit/1.8.37/livesplit-1.8.37.7z"
       }
     ]
   }

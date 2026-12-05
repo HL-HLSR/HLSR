@@ -740,3 +740,131 @@ async fn delivery_api_and_game_actions_use_native_linux_root_for_user_data() {
         linux_root.join("ghostingmod/screenshots").to_string_lossy()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_compat32_fallback_links_only_missing_safe_elf32_libs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let linux_root = tmp.path().join("ghosting-renewed-linux");
+    let host_dir = tmp.path().join("host-lib");
+    let bundled_fallback = linux_root.join("bin/compat32-fallback");
+    let steam_fallback = tmp.path().join("steam-runtime-i386");
+
+    std::fs::create_dir_all(linux_root.join("bin/compat32")).unwrap();
+    std::fs::create_dir_all(&host_dir).unwrap();
+    std::fs::create_dir_all(&bundled_fallback).unwrap();
+    std::fs::create_dir_all(&steam_fallback).unwrap();
+
+    let elf32 = b"\x7fELF\x01\x01\x01\x00";
+    let elf64 = b"\x7fELF\x02\x01\x01\x00";
+
+    // Хост уже содержит 32-битную libfreetype.so.6 и 64-битную libfontconfig.so.1 (как /usr/lib на x86_64).
+    std::fs::write(host_dir.join("libfreetype.so.6"), elf32).unwrap();
+    std::fs::write(host_dir.join("libfontconfig.so.1"), elf64).unwrap();
+    // В bin/compat32 уже лежит libopenal.so.1.
+    std::fs::write(linux_root.join("bin/compat32/libopenal.so.1"), elf32).unwrap();
+
+    // В bundled fallback лежат 32-битные libfontconfig/libfreetype/libexpat + защищённые + 64-битная.
+    std::fs::write(bundled_fallback.join("libfontconfig.so.1"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libfreetype.so.6"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libexpat.so.1"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libc.so.6"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libstdc++.so.6"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libvulkan.so.1"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libX11.so.6"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libdrm.so.2"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libopenal.so.1"), elf32).unwrap();
+    std::fs::write(bundled_fallback.join("libonly64.so.1"), elf64).unwrap();
+
+    // Во втором источнике (Steam Runtime) — более низкий приоритет для libexpat + уникальная libz.so.1.
+    std::fs::write(steam_fallback.join("libexpat.so.1"), elf32).unwrap();
+    std::fs::write(steam_fallback.join("libz.so.1"), elf32).unwrap();
+
+    let host_dirs = vec![host_dir.clone()];
+    let source_dirs = vec![bundled_fallback.clone(), steam_fallback.clone()];
+    let out = linux_runtime::prepare_compat32_fallback_with_sources(
+        &linux_root,
+        &host_dirs,
+        &source_dirs,
+    )
+    .expect("expected fallback dir for missing 32-bit libs");
+
+    assert_eq!(out, linux_root.join("bin/.compat32-fallback"));
+    // 64-битный файл на хосте не мешает подставить 32-битный libfontconfig.so.1.
+    assert!(out.join("libfontconfig.so.1").is_symlink());
+    // libexpat взят из первого источника (bundled), а libz — из второго (steam).
+    assert_eq!(
+        std::fs::read_link(out.join("libexpat.so.1")).unwrap(),
+        std::fs::canonicalize(bundled_fallback.join("libexpat.so.1")).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_link(out.join("libz.so.1")).unwrap(),
+        std::fs::canonicalize(steam_fallback.join("libz.so.1")).unwrap()
+    );
+    // Существующие 32-битные библиотеки хоста/compat32, 64-битные и системные/графические — не подставляются.
+    assert!(!out.join("libfreetype.so.6").exists());
+    assert!(!out.join("libopenal.so.1").exists());
+    assert!(!out.join("libc.so.6").exists());
+    assert!(!out.join("libstdc++.so.6").exists());
+    assert!(!out.join("libvulkan.so.1").exists());
+    assert!(!out.join("libX11.so.6").exists());
+    assert!(!out.join("libdrm.so.2").exists());
+    assert!(!out.join("libonly64.so.1").exists());
+
+    // Как только недостающие 32-битные библиотеки появились в системе, старые симлинки исчезают.
+    std::fs::write(host_dir.join("libfontconfig.so.1"), elf32).unwrap();
+    std::fs::write(host_dir.join("libexpat.so.1"), elf32).unwrap();
+    std::fs::write(host_dir.join("libz.so.1"), elf32).unwrap();
+    let cleared = linux_runtime::prepare_compat32_fallback_with_sources(
+        &linux_root,
+        &host_dirs,
+        &source_dirs,
+    );
+    assert!(cleared.is_none());
+    assert!(!out.exists());
+}
+
+#[test]
+fn sync_missing_saves_copies_bundled_saves_without_overwriting_player_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let win_root = tmp.path().join("ghosting-renewed");
+    let linux_root = tmp.path().join("ghosting-renewed-linux");
+
+    put(&win_root, "ghostingmod/save/start.sav", "WIN-START");
+    put(&win_root, "ghostingmod/save/afteryesclip.sav", "WIN-AYC");
+    put(&win_root, "ghostingmod/save/quick.sav", "WIN-QUICK");
+    put(&win_root, "episodic/save/ep1_start.sav", "WIN-EP1");
+    put(&win_root, "ep2/save/ep2_start.sav", "WIN-EP2");
+
+    // В linux_root уже есть пользовательский quick.sav и установлен episodic (но не ep2).
+    put(&linux_root, "ghostingmod/save/quick.sav", "PLAYER-QUICK");
+    std::fs::create_dir_all(linux_root.join("episodic")).unwrap();
+
+    linux_runtime::sync_missing_saves(&win_root, &linux_root).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(linux_root.join("ghostingmod/save/start.sav")).unwrap(),
+        "WIN-START"
+    );
+    assert_eq!(
+        std::fs::read_to_string(linux_root.join("ghostingmod/save/afteryesclip.sav")).unwrap(),
+        "WIN-AYC"
+    );
+    assert!(
+        !std::fs::symlink_metadata(linux_root.join("ghostingmod/save/start.sav"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // Сейв игрока не перезаписывается.
+    assert_eq!(
+        std::fs::read_to_string(linux_root.join("ghostingmod/save/quick.sav")).unwrap(),
+        "PLAYER-QUICK"
+    );
+    // Установленный episodic получил сейв, а неустановленный ep2 не создался.
+    assert_eq!(
+        std::fs::read_to_string(linux_root.join("episodic/save/ep1_start.sav")).unwrap(),
+        "WIN-EP1"
+    );
+    assert!(!linux_root.join("ep2").exists());
+}

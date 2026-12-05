@@ -1304,6 +1304,11 @@ mod tests {
                 "ELECTRON_",
                 "HKEY_",
                 "BXT_",
+                "DXVK_",
+                "SDL_",
+                "LD_",
+                "LC_",
+                "WAYLAND_",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix))

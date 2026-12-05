@@ -149,7 +149,9 @@ struct Inner {
     /// Кто-то из запущенных вышел или закрыт: будит `stop`.
     changed: Notify,
     /// Игрок отказал в правах на чтение памяти (окно `pkexec`): в эту сессию не спрашивать снова.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ptrace_declined: AtomicBool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     grant_memory_access: bool,
     listeners: Mutex<(u64, Vec<(u64, StateListener)>)>,
 }

@@ -57,8 +57,12 @@ pub fn child_env(env: impl IntoIterator<Item = (String, String)>) -> Vec<(String
 pub struct StartRequest {
     pub exe: PathBuf,
     pub cwd: PathBuf,
-    /// Командная строка целиком (`commandLine`), первым — exe в кавычках.
+    /// Командная строка целиком (`commandLine`), первым — exe в кавычках (Windows).
     pub command_line: String,
+    /// Аргументы запуска процесса без имени exe (Linux/Unix).
+    pub args: Vec<String>,
+    /// Размер виртуального экрана Xvfb для скрытого рендера на Linux (`Some((w, h))`).
+    pub virtual_screen: Option<(u32, u32)>,
     /// Глушить звуковые сессии процессов задания.
     pub mute: bool,
     /// Заглушённые до нас сессии — тоже свои: mute прошлой пачки или сбоя.
@@ -244,8 +248,29 @@ fn terminate_job(job: usize) {
     unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job as _, 1) };
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn terminate_job(job: usize) {
+    if let Ok(raw) = i32::try_from(job)
+        && let Some(pid) = rustix::process::Pid::from_raw(raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn terminate_job(_job: usize) {}
+
+/// Доступен ли `Xvfb` в `PATH` (для скрытого виртуального экрана на Linux).
+pub fn has_xvfb() -> bool {
+    #[cfg(unix)]
+    {
+        unix::find_xvfb().is_some()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
 
 /// Помощник рендера: поток со скрытым столом, заданием и звуком (Windows).
 pub struct RenderHost {
@@ -439,13 +464,244 @@ fn reset_done(launched: bool, devices: Option<&HashSet<u32>>, seen: &HashSet<u32
 
 // ---------------------------------------------------------------- поток помощника
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn run(_request: &StartRequest, shared: &Shared, _commands: &Receiver<bool>) {
     shared.emit(HostEvent::Error {
         place: "platform".into(),
         code: None,
         message: Some("RENDER_NOT_READY".into()),
     });
+}
+
+#[cfg(unix)]
+fn run(request: &StartRequest, shared: &Shared, commands: &Receiver<bool>) {
+    unix::run(request, shared, commands);
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::{HostEvent, Shared, StartRequest, child_env};
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+
+    const POLL: Duration = Duration::from_millis(50);
+    const XVFB_WAIT: Duration = Duration::from_secs(10);
+    const STOP_GRACE: Duration = Duration::from_secs(2);
+
+    pub(super) fn find_xvfb() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("Xvfb");
+            if let Ok(meta) = std::fs::metadata(&candidate)
+                && meta.is_file()
+                && (meta.permissions().mode() & 0o111 != 0)
+            {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    struct VirtualDisplay {
+        child: Child,
+        display: String,
+    }
+
+    impl Drop for VirtualDisplay {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn start_xvfb(width: u32, height: u32) -> Result<VirtualDisplay, String> {
+        let exe = find_xvfb().ok_or_else(|| "Xvfb не найден в PATH".to_owned())?;
+        let mut child = Command::new(exe)
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                &format!("{width}x{height}x24"),
+                "-nolisten",
+                "tcp",
+                "-noreset",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let stdout = child.stdout.take().ok_or("нет stdout Xvfb")?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let result = reader.read_line(&mut line).map(|_| line);
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(XVFB_WAIT) {
+            Ok(Ok(line)) => {
+                let num = line.trim();
+                if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+                    Ok(VirtualDisplay {
+                        child,
+                        display: format!(":{num}"),
+                    })
+                } else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(format!("неожиданный вывод Xvfb: {num:?}"))
+                }
+            }
+            Ok(Err(error)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error.to_string())
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("тайм-аут запуска Xvfb".to_owned())
+            }
+        }
+    }
+
+    fn kill_group(pgid: u32, signal: Signal) {
+        if let Ok(raw) = i32::try_from(pgid)
+            && let Some(pid) = Pid::from_raw(raw)
+        {
+            let _ = kill_process_group(pid, signal);
+        }
+    }
+
+    pub(super) fn run(request: &StartRequest, shared: &Shared, commands: &Receiver<bool>) {
+        if request.reset_only {
+            shared.emit(HostEvent::AudioReset { ok: true });
+            shared.emit(HostEvent::Stopped {
+                code: Some(0),
+                alone: true,
+                pending: false,
+            });
+            return;
+        }
+
+        let mut env = match &request.env {
+            Some(explicit) => explicit.clone(),
+            None => child_env(std::env::vars()),
+        };
+
+        let xvfb = if let Some((w, h)) = request.virtual_screen {
+            match start_xvfb(w, h) {
+                Ok(v) => {
+                    shared.logger.info(&format!(
+                        "[demo] помощник: скрытый экран Xvfb {} ({w}x{h})",
+                        v.display
+                    ));
+                    env.retain(|(k, _)| k != "DISPLAY" && k != "WAYLAND_DISPLAY");
+                    env.push(("DISPLAY".to_owned(), v.display.clone()));
+                    Some(v)
+                }
+                Err(reason) => {
+                    shared.logger.warn(&format!(
+                        "[demo] помощник: Xvfb недоступен ({reason}), запуск на текущем DISPLAY"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let desktop = xvfb
+            .as_ref()
+            .map(|v| format!("xvfb{}", v.display))
+            .unwrap_or_else(|| "host".to_owned());
+
+        let mut cmd = Command::new(&request.exe);
+        cmd.args(&request.args)
+            .current_dir(&request.cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                shared.emit(HostEvent::Error {
+                    place: "spawn".into(),
+                    code: error.raw_os_error().and_then(|c| u32::try_from(c).ok()),
+                    message: Some(error.to_string()),
+                });
+                return;
+            }
+        };
+
+        let pid = child.id();
+        shared.lock().job = Some(pid as usize);
+        shared.emit(HostEvent::Started { pid, desktop });
+
+        let mut exit_code: Option<u32> = None;
+        loop {
+            if exit_code.is_none() {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let code = status.code().map_or(1, |c| u32::try_from(c).unwrap_or(1));
+                        exit_code = Some(code);
+                        shared.emit(HostEvent::Exited { code });
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        exit_code = Some(1);
+                        shared.emit(HostEvent::Exited { code: 1 });
+                    }
+                }
+            }
+            match commands.recv_timeout(POLL) {
+                Ok(_) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+
+        if exit_code.is_none() {
+            kill_group(pid, Signal::TERM);
+            let deadline = Instant::now() + STOP_GRACE;
+            while Instant::now() < deadline {
+                if let Ok(Some(status)) = child.try_wait() {
+                    exit_code = Some(status.code().map_or(1, |c| u32::try_from(c).unwrap_or(1)));
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+            if exit_code.is_none() {
+                kill_group(pid, Signal::KILL);
+                if let Ok(status) = child.wait() {
+                    exit_code = Some(status.code().map_or(1, |c| u32::try_from(c).unwrap_or(1)));
+                }
+            }
+        } else {
+            // Завершить возможные дочерние процессы в той же группе.
+            kill_group(pid, Signal::KILL);
+        }
+
+        shared.lock().job = None;
+        drop(xvfb);
+        shared.emit(HostEvent::Stopped {
+            code: exit_code,
+            alone: true,
+            pending: false,
+        });
+    }
 }
 
 #[cfg(windows)]

@@ -437,6 +437,7 @@ fn ensure_symlink(target: &Path, link_path: &Path) -> Result<(), Failure> {
         .map_err(|e| RawError::fs_with_dest(&e, "symlink", target, Some(link_path)).into())
 }
 
+#[cfg(unix)]
 fn should_skip_shared_entry(name: &str) -> bool {
     if name.starts_with(".hlsr-") || name.starts_with("crash_") {
         return true;
@@ -528,6 +529,9 @@ pub fn link_shared_assets(install_path: &Path, linux_root: &Path) -> Result<(), 
             }
             link_shared_dir(&src_dir, &linux_root.join(sub), true)?;
         }
+        // Копируем отсутствующие штатные сейвы из базовой (Windows) установки,
+        // не перезаписывая существующие сейвы игрока.
+        sync_missing_saves(install_path, linux_root)?;
         // На всякий случай поддерживаем симлинк для --opengl.
         let opengl_lib = linux_root.join("bin").join("opengl").join("libtogl.so");
         if !opengl_lib.exists() && linux_root.join("bin").join("libtogl_opengl.so").is_file() {
@@ -541,6 +545,82 @@ pub fn link_shared_assets(install_path: &Path, linux_root: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Копирует отсутствующие сейвы (`.sav`, `.tga`, `.hl1/.hl2/.hl3` и т.д.) из
+/// `install_path/<mod>/save` в `linux_root/<mod>/save` для `ghostingmod`, `episodic` и `ep2`.
+/// Существующие файлы игрока (без учёта регистра) не перезаписываются; сами файлы копируются,
+/// а не симлинкаются, чтобы сохранения на Linux оставались независимыми.
+pub fn sync_missing_saves(install_path: &Path, linux_root: &Path) -> Result<(), Failure> {
+    use std::collections::HashSet;
+
+    if install_path == linux_root || !install_path.exists() {
+        return Ok(());
+    }
+    for mod_dir in ["ghostingmod", "episodic", "ep2"] {
+        let src_mod = install_path.join(mod_dir);
+        let dst_mod = linux_root.join(mod_dir);
+        if !src_mod.is_dir() || !dst_mod.is_dir() {
+            continue;
+        }
+        let src_save = find_save_dir(&src_mod);
+        let Some(src_save) = src_save else {
+            continue;
+        };
+        let dst_save = dst_mod.join("save");
+        if let Ok(meta) = fs::symlink_metadata(&dst_save)
+            && meta.file_type().is_symlink()
+        {
+            continue;
+        }
+        fs::create_dir_all(&dst_save).map_err(|e| RawError::fs(&e, "mkdir", &dst_save))?;
+        let mut existing_lower: HashSet<String> = fs::read_dir(&dst_save)
+            .map_err(|e| RawError::fs(&e, "readdir", &dst_save))?
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        for entry in fs::read_dir(&src_save)
+            .map_err(|e| RawError::fs(&e, "readdir", &src_save))?
+            .flatten()
+        {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            if existing_lower.contains(&lower) {
+                continue;
+            }
+            let src_file = entry.path();
+            let dst_file = dst_save.join(&name);
+            fs::copy(&src_file, &dst_file)
+                .map_err(|e| RawError::fs_with_dest(&e, "copyfile", &src_file, Some(&dst_file)))?;
+            existing_lower.insert(lower);
+        }
+    }
+    Ok(())
+}
+
+fn find_save_dir(mod_dir: &Path) -> Option<PathBuf> {
+    let direct = mod_dir.join("save");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let entries = fs::read_dir(mod_dir).ok()?;
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("save")
+            && entry.path().is_dir()
+        {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
 /// Очистка временной распаковки и скачанного архива в конце синхронизации Linux-среды.
 pub fn cleanup_staging(zone: &Path, staging: &Path, archive_path: Option<&Path>) {
     let _ = remove_within_zone(zone, staging);
@@ -548,5 +628,290 @@ pub fn cleanup_staging(zone: &Path, staging: &Path, archive_path: Option<&Path>)
         && js::truthy(&json!(archive.to_string_lossy()))
     {
         let _ = fs::remove_file(archive);
+    }
+}
+
+#[cfg(unix)]
+const COMPAT32_FALLBACK_SOURCE_SUBDIR: &str = "compat32-fallback";
+#[cfg(unix)]
+const COMPAT32_FALLBACK_LINK_SUBDIR: &str = ".compat32-fallback";
+
+/// Конкретные 32-битные библиотеки, которые безопасно брать из Steam Linux Runtime, если их нет
+/// ни в системе, ни в `bin/compat32-fallback/` (иначе из scout-рантайма не тянутся лишние старые `.so`).
+#[cfg(unix)]
+const STEAM_RUNTIME_FALLBACK_LIBS: &[&str] = &[
+    "libfontconfig.so.1",
+    "libfreetype.so.6",
+    "libexpat.so.1",
+    "libz.so.1",
+];
+
+/// Системные и графические 32-битные библиотеки, которые нельзя подменять из fallback-набора:
+/// их всегда должна отдавать сама система, чтобы не сломать glibc, Vulkan/Mesa, DRM и X11/Wayland.
+#[cfg(unix)]
+const HOST_ONLY_LIB_PREFIXES: &[&str] = &[
+    "ld-linux",
+    "libc.so",
+    "libm.so",
+    "libdl.so",
+    "librt.so",
+    "libpthread.so",
+    "libresolv.so",
+    "libnsl.so",
+    "libutil.so",
+    "libanl.so",
+    "libcrypt.so",
+    "libstdc++.so",
+    "libgcc_s.so",
+    "libvulkan",
+    "libGL",
+    "libEGL",
+    "libGLES",
+    "libdrm",
+    "libgbm",
+    "libwayland",
+    "libxcb",
+    "libX11",
+    "libXext",
+    "libXrender",
+    "libXrandr",
+    "libXi",
+    "libXfixes",
+    "libXcursor",
+    "libXinerama",
+    "libXxf86vm",
+    "libxshmfence",
+    "libLLVM",
+    "libelf.so",
+    "libzstd.so",
+    "libasound",
+    "libpulse",
+    "libpipewire",
+    "libdbus",
+    "libsystemd",
+    "libudev",
+    "libnss_",
+];
+
+#[cfg(unix)]
+fn is_shared_lib_name(name: &str) -> bool {
+    name.ends_with(".so") || name.contains(".so.")
+}
+
+#[cfg(unix)]
+fn is_host_only_lib(name: &str) -> bool {
+    HOST_ONLY_LIB_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(unix)]
+fn is_elf32(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 5];
+    std::io::Read::read_exact(&mut file, &mut header).is_ok()
+        && header == [0x7f, b'E', b'L', b'F', 1]
+}
+
+#[cfg(unix)]
+fn collect_elf32_names(dir: &Path, out: &mut std::collections::HashSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if is_shared_lib_name(name_str) && is_elf32(&entry.path()) {
+            out.insert(name_str.to_owned());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn default_host_lib32_dirs() -> Vec<PathBuf> {
+    [
+        "/usr/lib32",
+        "/lib32",
+        "/usr/lib/i386-linux-gnu",
+        "/lib/i386-linux-gnu",
+        "/usr/lib",
+        "/lib",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+#[cfg(unix)]
+fn default_steam_runtime_lib32_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        let steam_roots = [
+            home.join(".local/share/Steam"),
+            home.join(".steam/root"),
+            home.join(".steam/steam"),
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        ];
+        for root in steam_roots {
+            dirs.push(
+                root.join(
+                    "steamapps/common/SteamLinuxRuntime/steam-runtime/usr/lib/i386-linux-gnu",
+                ),
+            );
+            dirs.push(
+                root.join("steamapps/common/SteamLinuxRuntime/steam-runtime/lib/i386-linux-gnu"),
+            );
+            dirs.push(
+                root.join(
+                    "steamapps/common/LegacySteamRuntime/steam-runtime/usr/lib/i386-linux-gnu",
+                ),
+            );
+            dirs.push(
+                root.join("steamapps/common/LegacySteamRuntime/steam-runtime/lib/i386-linux-gnu"),
+            );
+            dirs.push(root.join("ubuntu12_32/steam-runtime/pinned_libs_32"));
+            dirs.push(root.join("ubuntu12_32/steam-runtime/i386/usr/lib/i386-linux-gnu"));
+            dirs.push(root.join("ubuntu12_32/steam-runtime/i386/lib/i386-linux-gnu"));
+        }
+    }
+    dirs
+}
+
+#[cfg(unix)]
+fn prepare_compat32_fallback_inner(
+    linux_root: &Path,
+    host_lib_dirs: &[PathBuf],
+    source_dirs: &[PathBuf],
+    steam_runtime_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    use std::collections::HashSet;
+
+    let bin_dir = linux_root.join("bin");
+    let link_dir = bin_dir.join(COMPAT32_FALLBACK_LINK_SUBDIR);
+
+    let mut known_libs = HashSet::new();
+    collect_elf32_names(&bin_dir, &mut known_libs);
+    collect_elf32_names(&bin_dir.join("compat32"), &mut known_libs);
+    for dir in host_lib_dirs {
+        collect_elf32_names(dir, &mut known_libs);
+    }
+
+    let mut planned: Vec<(String, PathBuf)> = Vec::new();
+    for dir in source_dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut names: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                Some((name, entry.path()))
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (name, path) in names {
+            if !is_shared_lib_name(&name)
+                || is_host_only_lib(&name)
+                || known_libs.contains(&name)
+                || !is_elf32(&path)
+            {
+                continue;
+            }
+            let target = fs::canonicalize(&path).unwrap_or(path);
+            known_libs.insert(name.clone());
+            planned.push((name, target));
+        }
+    }
+
+    for &lib_name in STEAM_RUNTIME_FALLBACK_LIBS {
+        if known_libs.contains(lib_name) {
+            continue;
+        }
+        for dir in steam_runtime_dirs {
+            let candidate = dir.join(lib_name);
+            if is_elf32(&candidate) {
+                let target = fs::canonicalize(&candidate).unwrap_or(candidate);
+                known_libs.insert(lib_name.to_owned());
+                planned.push((lib_name.to_owned(), target));
+                break;
+            }
+        }
+    }
+
+    if planned.is_empty() {
+        if link_dir.exists() {
+            let _ = fs::remove_dir_all(&link_dir);
+        }
+        return None;
+    }
+
+    if fs::create_dir_all(&link_dir).is_err() {
+        return None;
+    }
+
+    let wanted: HashSet<&str> = planned.iter().map(|(name, _)| name.as_str()).collect();
+    if let Ok(existing) = fs::read_dir(&link_dir) {
+        for entry in existing.flatten() {
+            let keep = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| wanted.contains(name));
+            if !keep {
+                let path = entry.path();
+                if path.is_dir() && !path.is_symlink() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
+    let mut linked = 0usize;
+    for (name, target) in &planned {
+        if ensure_symlink(target, &link_dir.join(name)).is_ok() {
+            linked += 1;
+        }
+    }
+    if linked == 0 {
+        let _ = fs::remove_dir_all(&link_dir);
+        return None;
+    }
+    Some(link_dir)
+}
+
+/// Собирает `<linux_root>/bin/.compat32-fallback/` с симлинками только на те 32-битные
+/// `.so`, которых нет в системных каталогах `host_lib_dirs`, `bin/` и `bin/compat32/`.
+///
+/// Не перекрывает системные библиотеки и никогда не подменяет базовые libc/libstdc++/Vulkan/Mesa/X11.
+#[cfg(unix)]
+pub fn prepare_compat32_fallback_with_sources(
+    linux_root: &Path,
+    host_lib_dirs: &[PathBuf],
+    source_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    prepare_compat32_fallback_inner(linux_root, host_lib_dirs, source_dirs, &[])
+}
+
+/// Готовит каталог с недостающими 32-битными библиотеками для запуска `hl2_linux`
+/// (из `bin/compat32-fallback/` и Steam Linux Runtime, без перекрытия системных библиотек).
+pub fn prepare_compat32_fallback(linux_root: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let host_dirs = default_host_lib32_dirs();
+        let bundled_dirs = [linux_root.join("bin").join(COMPAT32_FALLBACK_SOURCE_SUBDIR)];
+        let steam_dirs = default_steam_runtime_lib32_dirs();
+        prepare_compat32_fallback_inner(linux_root, &host_dirs, &bundled_dirs, &steam_dirs)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = linux_root;
+        None
     }
 }

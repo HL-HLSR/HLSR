@@ -430,6 +430,10 @@ impl GameRender {
         &self.ports.logger
     }
 
+    pub fn windows(&self) -> bool {
+        self.ports.windows
+    }
+
     pub fn jobs_root(&self) -> Option<&Path> {
         self.ports.jobs_root.as_deref()
     }
@@ -478,6 +482,9 @@ impl GameRender {
     /// Старт лаунчера: маркер после сбоя — вернуть реестр. Mute после сбоя без процесса игры не
     /// снять: флаг, снимет следующий рендер. Ответ — маркер (HL1 вернёт по нему журналы).
     pub fn recover(&self) -> Option<Map<String, Value>> {
+        if !self.ports.windows {
+            return None;
+        }
         let root = self.ports.jobs_root.as_deref()?;
         let marker = read_marker(root, &self.spec)?;
         if truthy(marker.get("muted")) {
@@ -565,6 +572,9 @@ impl GameRender {
     /// Снимок прошлого рендера, не возвращённый после сбоя, — сначала вернуть его: новый
     /// снимок поверх потерял бы значения игрока. Ответ — его маркер.
     pub fn restore_previous(&self) -> Result<Option<Map<String, Value>>, DemoError> {
+        if !self.ports.windows {
+            return Ok(None);
+        }
         let Some(root) = self.ports.jobs_root.as_deref() else {
             return Ok(None);
         };
@@ -586,6 +596,9 @@ impl GameRender {
         active: &mut Active,
         extra: Map<String, Value>,
     ) -> Result<(), DemoError> {
+        if !self.ports.windows {
+            return Ok(());
+        }
         // Без корня заданий реестр игрока не вернуть — игру не запускаем (строже 0.4.9).
         let Some(root) = self.ports.jobs_root.as_deref() else {
             return Err(with_message("REGISTRY_FAILED", "Нет корня заданий"));

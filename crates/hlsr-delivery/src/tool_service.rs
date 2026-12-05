@@ -1091,6 +1091,21 @@ impl ToolService {
             ));
         }
 
+        if is_livesplit && native.is_none() {
+            match live_split_fixes::repair_runtime_bindings(&root, &self.resources_path) {
+                Ok(files) => {
+                    for file in files {
+                        self.logger
+                            .info(&format!("[tools] livesplit: восстановлен {file}"));
+                    }
+                }
+                Err(error) => self.logger.warn(&format!(
+                    "[tools] livesplit: привязки сборок не восстановлены: {}",
+                    error.message
+                )),
+            }
+        }
+
         let mut request = ToolLaunch {
             tool_id: tool_id.to_owned(),
             exe,

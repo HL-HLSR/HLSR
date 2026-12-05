@@ -45,7 +45,22 @@ fn contains(data: &[u8], needle: &[u8]) -> bool {
 /// сохраняют mtime при замене. Ошибку чтения 0.4.9 считает «не умеет»; здесь она отдельно, чтобы
 /// журнал не винил версию мода в занятом или недоступном файле.
 pub fn client_caps(mod_dir: &Path) -> std::io::Result<Caps> {
-    let file = mod_dir.join("bin").join("client.dll");
+    let bin = mod_dir.join("bin");
+    let file = {
+        #[cfg(unix)]
+        {
+            let so = bin.join("client.so");
+            if so.is_file() {
+                so
+            } else {
+                bin.join("client.dll")
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            bin.join("client.dll")
+        }
+    };
     let read = || -> std::io::Result<Caps> {
         let mut handle = fs::File::open(&file)?;
         let meta = handle.metadata()?;

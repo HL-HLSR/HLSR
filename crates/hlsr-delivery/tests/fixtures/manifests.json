@@ -2542,7 +2542,7 @@
         "validate": {"ok":true}
       }
     ],
-    "extras": [{"id":"livesplit","file":"config/tools/livesplit.manifest.json","stringifySha256":"946b5fe1b975596a45b7eb28598f46b8a2b31cf4a56ff40cc7c3e4c66c2d6729"},{"id":"hl1-practice-saves","file":"config/saves/hl1-practice-saves.manifest.json","stringifySha256":"68a3563a69880b5151e844ea8f63bcd9322408b5039c116b0036c65012ad9533"}]
+    "extras": [{"id":"livesplit","file":"config/tools/livesplit.manifest.json","stringifySha256":"c7aa209d2430619ffe328240da249f1fdc43851c5b6823c3656f82344f57c1f7"},{"id":"hl1-practice-saves","file":"config/saves/hl1-practice-saves.manifest.json","stringifySha256":"68a3563a69880b5151e844ea8f63bcd9322408b5039c116b0036c65012ad9533"}]
   },
   "service": [
     {"b":"gameRich","o":[],"src":"src","r":0},
