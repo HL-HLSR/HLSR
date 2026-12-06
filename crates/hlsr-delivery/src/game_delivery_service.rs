@@ -2293,7 +2293,13 @@ impl GameDeliveryService {
                 },
             );
 
-            self.sync_linux_runtime_best_effort(game_id).await;
+            // Когда установлен только базовый архив (`!same`), сразу за ним `install_to_latest`
+            // накатывает дельта-патчи (в том числе обновляя `maps/d1_trainstation_01.bsp` и
+            // `save/start.sav`). Нельзя синхронизировать Linux-среду до патчей, иначе в
+            // `<install>-linux/ghostingmod/save/` уедет устаревший `start.sav` из базы 1.0.6.
+            if same {
+                self.sync_linux_runtime_best_effort(game_id).await;
+            }
             Ok(json!({
                 "status": "installed",
                 "installed": installed,
@@ -2497,12 +2503,14 @@ impl GameDeliveryService {
                 "[game-delivery] база {game_id} установлена, но проверка обновлений не удалась: {}",
                 message_of(&error)
             ));
+            self.sync_linux_runtime_best_effort(game_id).await;
             return Ok(pending(&result));
         }
 
         let plan = self.plan_update(game_id)?;
 
         if plan.kind == PlanKind::UpToDate {
+            self.sync_linux_runtime_best_effort(game_id).await;
             return Ok(result);
         }
 
@@ -2512,6 +2520,7 @@ impl GameDeliveryService {
                 jv::template(Some(&declared)),
                 plan.reason.unwrap_or(plan.kind.as_str())
             ));
+            self.sync_linux_runtime_best_effort(game_id).await;
             return Ok(pending(&result));
         }
 

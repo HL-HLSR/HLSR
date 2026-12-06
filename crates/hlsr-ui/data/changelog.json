@@ -7,6 +7,15 @@
   },
   "releases": [
     {
+      "version": "0.5.6",
+      "ru": [
+        "Linux, HL2 Ghosting: исправлен сломанный сейв start (поднятая дверь вагона на d1_trainstation_01) — нативная Linux-среда больше не копирует старый start.sav из базового архива 1.0.6 до накатки патча, а уже установленные устаревшие штатные start.sav автоматически обновляются при следующем запуске, не затрагивая пользовательские сохранения"
+      ],
+      "en": [
+        "Linux, HL2 Ghosting: fixed the broken start save (misplaced train door on d1_trainstation_01) — the native Linux runtime no longer copies the outdated 1.0.6 start.sav before patches finish, and existing stale bundled start.sav files are automatically refreshed on next launch without touching custom player saves"
+      ]
+    },
+    {
       "version": "0.5.5",
       "ru": [
         "LiveSplit для HL2 Ghosting: лаунчер больше не ставит автосплиттер GhostingRenewed.asl и убирает тот, что поставила версия 0.5.3. Для ранов HL2 Ghosting нужен SourceSplit",

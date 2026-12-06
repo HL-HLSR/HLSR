@@ -74,6 +74,19 @@ const MANAGED_MOD_CFG_FILES: [&str; 5] = [
     "sourceghostingtool_fast.cfg",
 ];
 
+/// Известные SHA-256 официальных `ghostingmod/save/start.sav`, поставлявшихся с Ghosting Mod:
+/// - `21eed747…`: базовый архив 1.0.6 (старые индексы браш-моделей `*70/*71/*72` на `d1_trainstation_01.bsp`);
+/// - `9a7413ab…`: 1.0.10;
+/// - `75040081…`: 1.0.11–1.0.15 (под обновлённую `d1_trainstation_01.bsp` с `*71/*72/*73`).
+/// Если у игрока в `<install>-linux/ghostingmod/save/start.sav` лежит один из этих штатных файлов,
+/// а в базовой установке уже более новая версия, файл безопасно обновляется без риска затереть
+/// пользовательское сохранение.
+const KNOWN_BUNDLED_START_SAV_SHA256: [&str; 3] = [
+    "21eed74718e41f17f57b691c249f96289c630c1b3bdf24bdc398855780e7e9ab",
+    "9a7413ab94956be3f658ea5e2dcfd9bcceabf107162a1ad86dd688398fdd791c",
+    "75040081c62b398605ad098aebf385d07fdb89a96a748e2ff1018f155e124205",
+];
+
 #[derive(Debug, Clone)]
 pub struct LinuxRuntimeManifest {
     pub version: String,
@@ -547,10 +560,20 @@ pub fn link_shared_assets(install_path: &Path, linux_root: &Path) -> Result<(), 
 
 /// Копирует отсутствующие сейвы (`.sav`, `.tga`, `.hl1/.hl2/.hl3` и т.д.) из
 /// `install_path/<mod>/save` в `linux_root/<mod>/save` для `ghostingmod`, `episodic` и `ep2`.
-/// Существующие файлы игрока (без учёта регистра) не перезаписываются; сами файлы копируются,
-/// а не симлинкаются, чтобы сохранения на Linux оставались независимыми.
+/// Существующие файлы игрока (без учёта регистра) не перезаписываются; исключение — штатный
+/// `ghostingmod/save/start.sav`, если его SHA-256 совпадает с известной официальной версией
+/// из прошлых сборок мода, а в `install_path` уже лежит обновлённый `start.sav`. Сами файлы
+/// копируются, а не симлинкаются, чтобы сохранения на Linux оставались независимыми.
 pub fn sync_missing_saves(install_path: &Path, linux_root: &Path) -> Result<(), Failure> {
-    use std::collections::HashSet;
+    sync_missing_saves_inner(install_path, linux_root, &KNOWN_BUNDLED_START_SAV_SHA256)
+}
+
+fn sync_missing_saves_inner(
+    install_path: &Path,
+    linux_root: &Path,
+    known_bundled_start_hashes: &[&str],
+) -> Result<(), Failure> {
+    use std::collections::HashMap;
 
     if install_path == linux_root || !install_path.exists() {
         return Ok(());
@@ -572,10 +595,15 @@ pub fn sync_missing_saves(install_path: &Path, linux_root: &Path) -> Result<(), 
             continue;
         }
         fs::create_dir_all(&dst_save).map_err(|e| RawError::fs(&e, "mkdir", &dst_save))?;
-        let mut existing_lower: HashSet<String> = fs::read_dir(&dst_save)
+        let mut existing_by_lower: HashMap<String, PathBuf> = fs::read_dir(&dst_save)
             .map_err(|e| RawError::fs(&e, "readdir", &dst_save))?
             .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().to_ascii_lowercase(),
+                    entry.path(),
+                )
+            })
             .collect();
         for entry in fs::read_dir(&src_save)
             .map_err(|e| RawError::fs(&e, "readdir", &src_save))?
@@ -589,17 +617,54 @@ pub fn sync_missing_saves(install_path: &Path, linux_root: &Path) -> Result<(), 
             }
             let name = entry.file_name();
             let lower = name.to_string_lossy().to_ascii_lowercase();
-            if existing_lower.contains(&lower) {
+            let src_file = entry.path();
+            if let Some(existing_path) = existing_by_lower.get(&lower) {
+                if mod_dir == "ghostingmod"
+                    && lower == "start.sav"
+                    && existing_path.is_file()
+                    && let (Ok(dst_hash), Ok(src_hash)) =
+                        (file_sha256_hex(existing_path), file_sha256_hex(&src_file))
+                    && dst_hash != src_hash
+                    && known_bundled_start_hashes
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(&dst_hash))
+                {
+                    fs::copy(&src_file, existing_path).map_err(|e| {
+                        RawError::fs_with_dest(&e, "copyfile", &src_file, Some(existing_path))
+                    })?;
+                }
                 continue;
             }
-            let src_file = entry.path();
             let dst_file = dst_save.join(&name);
             fs::copy(&src_file, &dst_file)
                 .map_err(|e| RawError::fs_with_dest(&e, "copyfile", &src_file, Some(&dst_file)))?;
-            existing_lower.insert(lower);
+            existing_by_lower.insert(lower, dst_file);
         }
     }
     Ok(())
+}
+
+fn file_sha256_hex(path: &Path) -> Result<String, std::io::Error> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 fn find_save_dir(mod_dir: &Path) -> Option<PathBuf> {
@@ -913,5 +978,42 @@ pub fn prepare_compat32_fallback(linux_root: &Path) -> Option<PathBuf> {
     {
         let _ = linux_root;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_missing_saves_updates_known_bundled_start_sav_but_keeps_custom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let win_root = tmp.path().join("ghosting-renewed");
+        let linux_root = tmp.path().join("ghosting-renewed-linux");
+        fs::create_dir_all(win_root.join("ghostingmod/save")).unwrap();
+        fs::create_dir_all(linux_root.join("ghostingmod/save")).unwrap();
+
+        let old_bundled = b"OLD-1.0.6-START-SAV";
+        let new_bundled = b"NEW-1.0.15-START-SAV";
+        let custom_player = b"PLAYER-CUSTOM-START-SAV";
+
+        fs::write(win_root.join("ghostingmod/save/start.sav"), new_bundled).unwrap();
+        fs::write(linux_root.join("ghostingmod/save/start.sav"), old_bundled).unwrap();
+        let old_hash = file_sha256_hex(&linux_root.join("ghostingmod/save/start.sav")).unwrap();
+
+        // Устаревший штатный start.sav обновляется из базовой установки.
+        sync_missing_saves_inner(&win_root, &linux_root, &[old_hash.as_str()]).unwrap();
+        assert_eq!(
+            fs::read(linux_root.join("ghostingmod/save/start.sav")).unwrap(),
+            new_bundled
+        );
+
+        // Пользовательский start.sav с неизвестным хешем не трогается.
+        fs::write(linux_root.join("ghostingmod/save/start.sav"), custom_player).unwrap();
+        sync_missing_saves_inner(&win_root, &linux_root, &[old_hash.as_str()]).unwrap();
+        assert_eq!(
+            fs::read(linux_root.join("ghostingmod/save/start.sav")).unwrap(),
+            custom_player
+        );
     }
 }
