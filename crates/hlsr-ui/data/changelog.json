@@ -7,6 +7,27 @@
   },
   "releases": [
     {
+      "version": "0.5.7",
+      "ru": [
+        "Демо, HL2 Ghosting: со следующим обновлением Ghosting рендер рана в видео станет до трёх раз быстрее. Кадры пойдут в лаунчер напрямую, без файлов на диске, а длинный ран будут рендерить до трёх копий игры сразу",
+        "Демо: пресет «YouTube» с потолком битрейта, видео выходит заметно меньше при том же качестве. В дополнительных настройках рендера Ghosting появился переключатель «Музыка игры»",
+        "Демо: в записях показываются только метки карт, глав и финиша, игры в списке сворачиваются. Записи Half-Life можно упаковать в zip и удалить с диска",
+        "Персонализация: раздел «Демо» убран, записи и рендер собраны во вкладке «Демо»",
+        "Спонсорство: подписки больше нет. Донаты от 1000 ₽ навсегда дают рамку поддержки, значок у ника и подсветку, рамку можно выключить в профиле",
+        "Профиль: команду привязки Discord нужно набирать в канале #флудилка",
+        "Запасной источник обновлений лаунчера переехал на github.com/HL-HLSR/HLSR"
+      ],
+      "en": [
+        "Demos, HL2 Ghosting: with the next Ghosting update, rendering a run to video gets up to three times faster. Frames go straight to the launcher with no files on disk, and up to three copies of the game render a long run at once",
+        "Demos: a YouTube preset with a bitrate cap gives a much smaller video at the same quality. The advanced render settings for Ghosting have a new Game music switch",
+        "Demos: recordings show only map, chapter and finish markers, and games in the list collapse. Half-Life recordings can be packed into a zip and deleted from disk",
+        "Personalization: the Demos section is gone, recordings and rendering are in the Demos tab",
+        "Sponsorship: the subscription is gone. Donations of 1000 ₽ or more give you the supporter frame, the badge next to your nickname and a highlight forever, and the frame can be turned off in your profile",
+        "Profile: type the Discord link command in the #флудилка channel",
+        "The fallback source for launcher updates moved to github.com/HL-HLSR/HLSR"
+      ]
+    },
+    {
       "version": "0.5.6",
       "ru": [
         "Linux, HL2 Ghosting: исправлен сломанный сейв start (поднятая дверь вагона на d1_trainstation_01) — нативная Linux-среда больше не копирует старый start.sav из базового архива 1.0.6 до накатки патча, а уже установленные устаревшие штатные start.sav автоматически обновляются при следующем запуске, не затрагивая пользовательские сохранения"

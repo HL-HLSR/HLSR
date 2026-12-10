@@ -14,6 +14,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -41,6 +43,8 @@
         "hud": false,
         "ownConfig": false,
         "ownHud": false,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -66,6 +70,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -91,6 +97,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -171,6 +179,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 2,
@@ -196,6 +206,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1.23,
@@ -223,6 +235,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -290,6 +304,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1280,
         "speed": 1,
@@ -317,6 +333,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -397,6 +415,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -425,6 +445,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -453,6 +475,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -488,6 +512,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -544,6 +570,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 0.5,
@@ -583,6 +611,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -606,6 +636,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -629,6 +661,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -659,6 +693,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "gpu",
         "width": 1280,
         "speed": 1,
@@ -691,6 +727,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1280,
         "speed": 2,
@@ -718,6 +756,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 3840,
         "speed": 1,
@@ -1739,7 +1779,7 @@
           "audioBps": 192000,
           "twoPass": false,
           "limitBytes": null,
-          "estimatedBytes": 99772800
+          "estimatedBytes": 373488000
         }
       },
       {
@@ -1970,7 +2010,7 @@
           "audioBps": 0,
           "twoPass": false,
           "limitBytes": null,
-          "estimatedBytes": 176947200
+          "estimatedBytes": 663552000
         }
       },
       {
@@ -2041,7 +2081,7 @@
           "audioBps": 192000,
           "twoPass": false,
           "limitBytes": null,
-          "estimatedBytes": 20290560
+          "estimatedBytes": 75033600
         }
       }
     ],
@@ -8283,6 +8323,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 2,
@@ -8311,7 +8353,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 1201920
+        "estimatedBytes": 4243200
       },
       "result": {
         "kind": "export",
@@ -8580,6 +8622,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "gpu",
         "width": 1920,
         "speed": 1,
@@ -8608,7 +8652,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 38044800
+        "estimatedBytes": 140688000
       },
       "result": {
         "kind": "export",
@@ -8825,6 +8869,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "range": {
           "from": 1,
@@ -8863,6 +8909,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1280,
         "speed": 1,
@@ -9090,6 +9138,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -9484,6 +9534,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -9782,6 +9834,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -9810,7 +9864,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -9878,6 +9932,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -9906,7 +9962,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -9974,6 +10030,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -10002,7 +10060,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -10071,6 +10129,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -10099,7 +10159,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -10168,6 +10228,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -10196,7 +10258,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -10265,6 +10327,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "auto",
         "width": 1920,
         "speed": 1,
@@ -10293,7 +10357,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 7608960
+        "estimatedBytes": 28137600
       },
       "result": null,
       "error": {
@@ -10370,6 +10434,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -10398,7 +10464,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 3004800
+        "estimatedBytes": 10608000
       },
       "result": null,
       "error": {
@@ -10545,6 +10611,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -10573,7 +10641,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 3004800
+        "estimatedBytes": 10608000
       },
       "result": null,
       "error": {
@@ -10720,6 +10788,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -10748,7 +10818,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 3004800
+        "estimatedBytes": 10608000
       },
       "result": null,
       "error": {
@@ -10880,6 +10950,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -10908,7 +10980,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 3004800
+        "estimatedBytes": 10608000
       },
       "result": {
         "kind": "export",
@@ -11096,6 +11168,8 @@
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
         "encoder": "cpu",
         "width": 1280,
         "speed": 1,
@@ -11124,7 +11198,7 @@
         "audioBps": 192000,
         "twoPass": false,
         "limitBytes": null,
-        "estimatedBytes": 3004800
+        "estimatedBytes": 10608000
       },
       "result": null,
       "error": {

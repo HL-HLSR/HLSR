@@ -19,9 +19,9 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use support::tree::{replacing, snapshot};
-use support::{Mismatches, fixture, items, str_of};
+use support::{Mismatches, fixture_moved, items, str_of};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 /// 2026-10-16T09:30:05Z — часы сверки.
 const NOW_MS: i64 = 1_792_143_005_000;

@@ -32,7 +32,7 @@ use gpui::{
 };
 use hlsr_core::js;
 use hlsr_core::language::Language;
-use hlsr_ui::controllers::demo_export::{DemoExport, Edge, Fix, FixAction, PRESETS};
+use hlsr_ui::controllers::demo_export::{DemoExport, Edge, Fix, FixAction, MAX_BITRATES, PRESETS};
 use hlsr_ui::controllers::demo_panel::{Answer, Job, JobKind};
 use hlsr_ui::controllers::demo_tool::{ClipRange, clock, error_text};
 use hlsr_ui::services::Services;
@@ -1241,6 +1241,48 @@ impl DemoExportModal {
             form = form.child(subhint(t("#L_DEMO_EX_RES_LIMIT", &[]), false, theme));
         }
 
+        // Потолок битрейта пресета YouTube: «Авто» — сколько советует YouTube для кадра.
+        if s.settings.preset == "youtube" {
+            let caps: Vec<AnyElement> = MAX_BITRATES
+                .into_iter()
+                .map(|mbps| {
+                    let on_click = (!inert)
+                        .then(|| self.act(cx, move |this, _| this.s.settings.max_bitrate = mbps));
+                    let text = if mbps == 0. {
+                        t("#L_DEMO_EX_ENC_AUTO", &[])
+                    } else {
+                        js::number::number_to_string(mbps)
+                    };
+                    let name = format!("dex-rate-{mbps}");
+                    crate::snap::target(
+                        name.clone(),
+                        chip(
+                            name.into(),
+                            s.settings.max_bitrate == mbps,
+                            false,
+                            true,
+                            None,
+                            vec![text.into_any_element()],
+                            window,
+                            cx,
+                            on_click,
+                        ),
+                    )
+                })
+                .collect();
+            let cap = s.max_bitrate_text(&t);
+            form = form.child(row(
+                &t("#L_DEMO_EX_MAXRATE", &[]),
+                line()
+                    .child(seg(caps, theme, zoom))
+                    .when_some(cap, |el, cap| {
+                        el.child(hint(t("#L_DEMO_EX_MAXRATE_UPTO", &[&cap]), theme))
+                    }),
+                false,
+                theme,
+            ));
+        }
+
         // Кодировщик.
         let modes: Vec<AnyElement> = s
             .encoder_modes()
@@ -1302,30 +1344,6 @@ impl DemoExportModal {
             false,
             theme,
         ));
-
-        // Надпись проверки данных демки: только если адаптер её умеет (Ghosting).
-        if s.integrity_available() {
-            let weak = cx.weak_entity();
-            let integrity = toggle("dex-integrity", s.settings.integrity)
-                .label(t("#L_DEMO_EX_INTEGRITY", &[]))
-                .when(!inert, |el| {
-                    el.on_change(move |on, _, cx| {
-                        weak.update(cx, |this, cx| {
-                            this.s.settings.integrity = *on;
-                            cx.notify();
-                        })
-                        .ok();
-                    })
-                });
-            form = form
-                .child(row(
-                    "GH DEMO DATA",
-                    line().child(crate::snap::target("dex-integrity", integrity)),
-                    false,
-                    theme,
-                ))
-                .child(subhint(t("#L_DEMO_EX_INTEGRITY_HINT", &[]), false, theme));
-        }
 
         // Как у предпросмотра: KeyHUD, HUD игры, конфиг и HUD игрока — где игра их умеет.
         form = form.child(self.view_el(p, inert, theme, zoom, cx));
@@ -1868,22 +1886,36 @@ mod tests {
         assert_eq!(calls(&fx, "demo-settings-get").len(), 2, "страница и окно");
         let payload = json!({"preset": "quality", "height": 1080, "fps": 60, "audio": true,
             "keyhud": false, "integrity": false, "encoder": "auto", "speed": 1, "hud": true,
-            "ownConfig": true, "ownHud": true, "range": null});
+            "ownConfig": true, "ownHud": true, "music": true, "maxBitrate": 0, "range": null});
         assert_eq!(calls(&fx, "demo-plan"), [json!(["gh", payload])]);
-        let mut discord = payload.clone();
+        let (mut youtube, mut discord) = (payload.clone(), payload.clone());
+        youtube["preset"] = json!("youtube");
         discord["preset"] = json!("discord");
         assert_eq!(
             calls(&fx, "demo-estimate"),
-            [json!(["gh", [payload, discord]])]
+            [json!(["gh", [youtube, payload, discord]])]
         );
         settle(cx, 12);
         assert_eq!(calls(&fx, "demo-plan").len(), 2);
         assert_eq!(calls(&fx, "demo-estimate").len(), 2);
 
+        // YouTube: строка потолка битрейта есть только у него, выбор уходит в план.
+        assert!(crate::snap::bounds_of("dex-rate-24").is_none());
+        click(cx, "dex-preset-youtube");
+        settle(cx, 12);
+        click(cx, "dex-rate-24");
+        settle(cx, 12);
+        let last = calls(&fx, "demo-plan").last().unwrap()[1].clone();
+        assert_eq!(
+            (&last["preset"], &last["maxBitrate"]),
+            (&json!("youtube"), &json!(24))
+        );
+        discord["maxBitrate"] = json!(24);
+
         // Чип пресета и выбор папки.
         click(cx, "dex-preset-discord");
         settle(cx, 12);
-        assert_eq!(calls(&fx, "demo-plan").len(), 3);
+        assert_eq!(calls(&fx, "demo-plan").len(), 5);
         assert_eq!(
             calls(&fx, "demo-plan").last().unwrap()[1]["preset"],
             "discord"

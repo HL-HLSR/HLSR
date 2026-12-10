@@ -375,6 +375,15 @@ pub fn marker_text(marker: &Value, t: Translate) -> String {
     t(key, &[&label])
 }
 
+/// Метки, которые видит игрок: карты, главы и финиш. Загрузки сейвов и показания таймера
+/// остаются в данных: по ним считается время видео ↔ время демо.
+pub fn marker_shown(marker: &Value) -> bool {
+    matches!(
+        jsv::str_of(jsv::prop(marker, "type")),
+        Some("map" | "chapter" | "finish")
+    )
+}
+
 /// Что получает плеер (`playerInput`): видео только выбранной записи, иначе шкала — время её
 /// демки с метками источника.
 #[derive(Debug, Clone, PartialEq)]
@@ -1294,7 +1303,8 @@ mod tests {
             }
         }
         // Не коды: переменные окружения, ключ реестра, предупреждения (у них свои тексты);
-        // сырые коды ghrender, которые `ghrender.rs` сводит к RENDER_FAILED, и префикс `SEGMENT_`.
+        // сырые коды ghrender, которые `ghrender.rs` сводит к RENDER_FAILED, PIPE_FAILED (его
+        // `ghosting.rs` меняет на причину или RENDER_FAILED) и префикс `SEGMENT_`.
         let skip = |code: &str| {
             [
                 "HLSR_",
@@ -1313,7 +1323,14 @@ mod tests {
             .iter()
             .any(|prefix| code.starts_with(prefix))
                 || warning_key(code).is_some()
-                || ["DISCORD_TOO_LONG", "WRITE_FAILED", "NO_FRAMES", "SEGMENT_"].contains(&code)
+                || [
+                    "DISCORD_TOO_LONG",
+                    "WRITE_FAILED",
+                    "NO_FRAMES",
+                    "PIPE_FAILED",
+                    "SEGMENT_",
+                ]
+                .contains(&code)
         };
         let checked: Vec<&String> = codes.iter().filter(|code| !skip(code)).collect();
         assert!(checked.len() > 30, "кодов найдено: {}", checked.len());

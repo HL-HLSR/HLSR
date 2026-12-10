@@ -92,6 +92,7 @@ fn cuts_of(list: Option<&Value>) -> Vec<Cut> {
                 .map(|c| Cut {
                     from: f(&c["from"]),
                     to: f(&c["to"]),
+                    keep: c["keep"].as_f64().unwrap_or(0.0),
                 })
                 .collect()
         })
@@ -314,6 +315,7 @@ fn ffmpeg_args_byte_for_byte() {
             source,
             audio: m.get("audio").and_then(Value::as_str).map(str::to_owned),
             overlay: m.get("overlay").and_then(Value::as_str).map(str::to_owned),
+            listed: false,
         };
         let trim = Trim {
             start: f(&case["trim"]["start"]),
@@ -493,6 +495,46 @@ fn save_output_without_overwrite() {
         .collect();
     files.sort();
     assert_eq!(json!(files), expected["files"]);
+}
+
+/// Сохранённое видео — жёсткая ссылка на файл задания, а права у него от папки, куда сохраняют,
+/// как были бы у копии.
+#[cfg(windows)]
+#[test]
+fn saved_video_takes_output_folder_acl() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let (job, out) = (dir.path().join("job"), dir.path().join("out"));
+    std::fs::create_dir(&job).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    // Файлы папки задания получают от неё «Все: чтение»; у папки сохранения такого права нет.
+    let grant = Command::new("icacls")
+        .arg(&job)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success());
+    // Права без пути файла: первая строка icacls — «путь право», остальные — с отступом.
+    let acl = |file: &std::path::Path| -> Vec<String> {
+        let listed = Command::new("icacls").arg(file).output().unwrap();
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .map(|line| {
+                let line = line.trim();
+                line.rsplit_once(".mp4 ")
+                    .map_or(line, |(_, ace)| ace)
+                    .to_owned()
+            })
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let source = job.join("video.mp4");
+    std::fs::write(&source, "mp4").unwrap();
+    let plain = out.join("plain.mp4");
+    std::fs::write(&plain, "mp4").unwrap();
+    assert_ne!(acl(&source), acl(&plain));
+    let saved = jobs::save_output(&out, "run", &source, &json!({"video": {}})).unwrap();
+    assert_eq!(acl(&saved.file), acl(&plain));
 }
 
 // ---------------------------------------------------------------- задание на подставных
@@ -832,6 +874,299 @@ fn jobs_with_stubs() {
         assert_eq!(listing(&jobs_root), case["jobs"], "{name}");
         assert_eq!(listing(&jobs_root.join("job-1")), case["jobDir"], "{name}");
         assert_eq!(listing(&output_dir), case["videos"], "{name}");
+    }
+}
+
+/// Адаптер, который кодирует кадры сам: запоминает `RenderRequest::direct` и отдаёт видео как
+/// итоговое.
+struct Direct(RefCell<Vec<Option<Vec<String>>>>);
+
+impl Adapter for Direct {
+    fn render(&self, request: &RenderRequest) -> Result<Material, DemoError> {
+        self.0
+            .borrow_mut()
+            .push(request.direct.map(<[String]>::to_vec));
+        let video = request.job_dir.join("video.mp4");
+        std::fs::write(&video, "raw").unwrap();
+        Ok(Material {
+            offset: Some(0.0),
+            direct: true,
+            ..Material::new(Source::Video(video.to_string_lossy().into_owned()))
+        })
+    }
+}
+
+/// Отрезок с начала рана на скорости 1: адаптер получает аргументы итогового кодировщика, его
+/// видео переносится одним проходом `-c:v copy`. Отрезок не с начала — кодируется, как всегда.
+#[test]
+fn direct_material_is_copied_from_the_start_only() {
+    let item = described(&fixture()["items"]["ghosting"]);
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = Direct(RefCell::new(Vec::new()));
+    let located = Located {
+        ffmpeg: "ffmpeg".into(),
+        ffprobe: "ffprobe".into(),
+        source: "env",
+    };
+    for (from, copied) in [(0, true), (2, false)] {
+        let raw = json!({"preset": "quality", "height": 720, "fps": 30, "encoder": "gpu",
+            "range": {"from": from, "to": 10}});
+        let settings = planner::normalize_settings(&raw, item.duration, false).unwrap();
+        let seconds = settings.range.to - settings.range.from;
+        let plan = planner::plan_export(
+            &settings,
+            &PlanOptions {
+                encoder: Some("h264_nvenc".to_owned()),
+                output_duration: seconds,
+                limit_bytes: None,
+                warnings: Vec::new(),
+            },
+        )
+        .unwrap();
+        let calls = RefCell::new(Vec::new());
+        let run_fn = |_: &Path, args: &[String], _: &RunOptions| -> Result<RunOutput, DemoError> {
+            std::fs::write(args.last().unwrap(), "mp4").unwrap();
+            calls.borrow_mut().push(args.to_vec());
+            Ok(RunOutput::default())
+        };
+        let ffprobe_fn = |_: &Path, _: &Path, _: Option<&dyn Fn() -> bool>| {
+            probe_for("good", &plan, false, seconds)
+        };
+        let id = format!("job-{from}");
+        let result = jobs::run_job(&JobOptions {
+            id: &id,
+            kind: JobKind::Export,
+            item: &item,
+            adapter: &adapter,
+            settings: &settings,
+            plan: &plan,
+            root: &dir.path().join("jobs"),
+            output_dir: Some(&dir.path().join("Videos")),
+            extra_markers: &[],
+            ffmpeg: &located,
+            cancel: &|| false,
+            on_progress: None,
+            on_spawn: None,
+            logger: None,
+            run_fn: Some(&run_fn),
+            ffprobe_fn: Some(&ffprobe_fn),
+        })
+        .unwrap();
+        let asked = adapter.0.borrow_mut().pop().unwrap();
+        assert_eq!(
+            asked,
+            copied.then(|| planner::video_codec_args(&plan, 1, "").unwrap()),
+            "{from}"
+        );
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1, "{from}");
+        let pair = |a: &str, b: &str| calls[0].windows(2).any(|w| w[0] == a && w[1] == b);
+        assert_eq!(pair("-c:v", "copy"), copied, "{from}");
+        assert_eq!(calls[0].iter().any(|a| a == "-filter:v"), !copied, "{from}");
+        assert_eq!(pair("-c:v", "h264_nvenc"), !copied, "{from}");
+        assert_eq!(
+            result.stats.preset,
+            if copied { "copy" } else { "quality" },
+            "{from}"
+        );
+    }
+}
+
+/// Перенос списков частей — без `-ss` (поиск в списке concat уходит к следующему ключевому
+/// кадру), без списков — как раньше; склейка списков — тоже без поиска.
+#[test]
+fn listed_copy_and_join_args() {
+    let item = described(&fixture()["items"]["ghosting"]);
+    let raw = json!({"preset": "quality", "height": 720, "fps": 30, "encoder": "gpu",
+        "range": {"from": 0, "to": 10}});
+    let settings = planner::normalize_settings(&raw, item.duration, false).unwrap();
+    let plan = planner::plan_export(
+        &settings,
+        &PlanOptions {
+            encoder: Some("h264_nvenc".to_owned()),
+            output_duration: 10.0,
+            limit_bytes: None,
+            warnings: Vec::new(),
+        },
+    )
+    .unwrap();
+    let args = |listed: bool, fast: bool| {
+        let material = EncodeMaterial {
+            source: Source::Video("v.ffconcat".to_owned()),
+            audio: Some("a.ffconcat".to_owned()),
+            overlay: None,
+            listed,
+        };
+        let trim = Trim {
+            start: 0.0,
+            duration: 10.0,
+        };
+        planner::copy_args(&material, trim, &plan, "out.mp4", fast)
+    };
+    let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+    let plain = args(false, false);
+    let seeks = words("-ss 0 -t 10 -i v.ffconcat -ss 0 -t 10 -i a.ffconcat");
+    assert!(plain.windows(seeks.len()).any(|w| w == seeks.as_slice()));
+    // Со списками — то же без `-ss 0` перед обоими входами.
+    let mut seekless = plain.clone();
+    while let Some(at) = seekless.iter().position(|a| a == "-ss") {
+        seekless.drain(at..at + 2);
+    }
+    assert_eq!(args(true, false), seekless);
+
+    // Быстрый перенос: место под оглавление (1 МиБ + 48 байт на каждый из 300 кадров и 469
+    // пакетов звука) вместо `+faststart` и быстрый кодер AAC; остальное то же.
+    let tail = words("-ac 2 -t 10 -movflags +faststart out.mp4");
+    assert!(plain.ends_with(&tail));
+    let mut fast = plain[..plain.len() - tail.len()].to_vec();
+    fast.extend(words(
+        "-aac_coder fast -ac 2 -t 10 -moov_size 1085488 out.mp4",
+    ));
+    assert_eq!(args(false, true), fast);
+
+    let head = "-hide_banner -nostdin -y -loglevel error -i v.ffconcat";
+    assert_eq!(
+        planner::join_args("v.ffconcat", None, "v.mp4", "a.wav"),
+        words(&format!("{head} -map 0:v:0 -c copy v.mp4"))
+    );
+    assert_eq!(
+        planner::join_args("v.ffconcat", Some("a.ffconcat"), "v.mp4", "a.wav"),
+        words(&format!(
+            "{head} -i a.ffconcat -map 0:v:0 -c copy v.mp4 -map 1:a:0 -c copy a.wav"
+        ))
+    );
+}
+
+/// Адаптер копий: видео и звук — списки concat частей, видео итоговое.
+struct Listed;
+
+impl Adapter for Listed {
+    fn render(&self, request: &RenderRequest) -> Result<Material, DemoError> {
+        let list = |name: &str| {
+            let file = request.job_dir.join(name);
+            std::fs::write(&file, "ffconcat version 1.0\n").unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        Ok(Material {
+            audio: Some(list("audio.ffconcat")),
+            offset: Some(0.0),
+            direct: true,
+            listed: true,
+            ..Material::new(Source::Video(list("video.ffconcat")))
+        })
+    }
+}
+
+/// Списки частей с начала рана переносятся одним FFmpeg без `-ss`; не с начала — сначала
+/// склеиваются в `video.mp4` и `audio.wav` (пустая склейка — ошибка), потом кодируются с поиском.
+#[test]
+fn listed_material_is_joined_only_to_seek() {
+    let item = described(&fixture()["items"]["ghosting"]);
+    let dir = tempfile::tempdir().unwrap();
+    let located = Located {
+        ffmpeg: "ffmpeg".into(),
+        ffprobe: "ffprobe".into(),
+        source: "env",
+    };
+    // `refuse` — FFmpeg не принял быстрый перенос (`-moov_size`).
+    for (from, empty, refuse) in [
+        (0, false, false),
+        (0, false, true),
+        (2, false, false),
+        (2, true, false),
+    ] {
+        let raw = json!({"preset": "quality", "height": 720, "fps": 30, "encoder": "gpu",
+            "range": {"from": from, "to": 10}});
+        let settings = planner::normalize_settings(&raw, item.duration, false).unwrap();
+        let seconds = settings.range.to - settings.range.from;
+        let plan = planner::plan_export(
+            &settings,
+            &PlanOptions {
+                encoder: Some("h264_nvenc".to_owned()),
+                output_duration: seconds,
+                limit_bytes: None,
+                warnings: Vec::new(),
+            },
+        )
+        .unwrap();
+        let calls = RefCell::new(Vec::new());
+        let run_fn = |_: &Path, args: &[String], _: &RunOptions| -> Result<RunOutput, DemoError> {
+            // Выходы склейки (`-c copy <файл>`) и итог.
+            let outputs = args.windows(3).filter(|w| w[0] == "-c" && w[1] == "copy");
+            for file in outputs.map(|w| &w[2]).chain(args.last()) {
+                std::fs::write(file, if empty { "" } else { "mp4" }).unwrap();
+            }
+            calls.borrow_mut().push(args.to_vec());
+            if refuse && args.iter().any(|a| a == "-moov_size") {
+                return Err(DemoError::new("FFMPEG_FAILED"));
+            }
+            Ok(RunOutput::default())
+        };
+        let ffprobe_fn = |_: &Path, _: &Path, _: Option<&dyn Fn() -> bool>| {
+            probe_for("good", &plan, true, seconds)
+        };
+        let id = format!("job-{from}-{empty}-{refuse}");
+        let job = |name: &str| {
+            let file = dir.path().join("jobs").join(&id).join(name);
+            file.to_string_lossy().into_owned()
+        };
+        let result = jobs::run_job(&JobOptions {
+            id: &id,
+            kind: JobKind::Export,
+            item: &item,
+            adapter: &Listed,
+            settings: &settings,
+            plan: &plan,
+            root: &dir.path().join("jobs"),
+            output_dir: Some(&dir.path().join("Videos")),
+            extra_markers: &[],
+            ffmpeg: &located,
+            cancel: &|| false,
+            on_progress: None,
+            on_spawn: None,
+            logger: None,
+            run_fn: Some(&run_fn),
+            ffprobe_fn: Some(&ffprobe_fn),
+        });
+        let calls = calls.borrow();
+        let inputs = |args: &[String]| -> Vec<String> {
+            args.windows(2)
+                .filter(|w| w[0] == "-i")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let seeks = |args: &[String]| args.iter().filter(|a| *a == "-ss").count();
+        let lists = [job("video.ffconcat"), job("audio.ffconcat")];
+        let joined = [job("video.mp4"), job("audio.wav")];
+        match (from, empty) {
+            (0, _) => {
+                assert_eq!(result.unwrap().stats.preset, "copy");
+                // Перенос быстрый; не принят — второй раз обычный, с `+faststart`.
+                assert_eq!(calls.len(), 1 + usize::from(refuse));
+                let has = |args: &[String], flag: &str| args.iter().any(|a| a == flag);
+                assert!(has(&calls[0], "-moov_size") && !has(&calls[0], "+faststart"));
+                let last = &calls[calls.len() - 1];
+                assert_eq!(has(last, "+faststart"), refuse);
+                assert_eq!(inputs(last), lists);
+                assert_eq!(seeks(last), 0);
+            }
+            (_, false) => {
+                assert_eq!(result.unwrap().stats.preset, "quality");
+                assert_eq!(calls.len(), 2);
+                assert_eq!(
+                    calls[0],
+                    planner::join_args(&lists[0], Some(&lists[1]), &joined[0], &joined[1])
+                );
+                assert_eq!(inputs(&calls[1]), joined);
+                assert_eq!(seeks(&calls[1]), 2);
+            }
+            (_, true) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "RENDER_FAILED");
+                assert_eq!(error.message, "Склейка частей пуста");
+                assert_eq!(calls.len(), 1);
+            }
+        }
     }
 }
 

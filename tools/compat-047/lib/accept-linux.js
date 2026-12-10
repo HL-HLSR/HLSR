@@ -20,6 +20,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { loadAs } = require("./load-as");
+const { expectedInstallerUrls } = require("./installer-urls");
 const { expectedLatestYml, sha256Hex, readJson } = require("./accept-windows");
 
 const L = "linux";
@@ -91,7 +92,7 @@ async function acceptLinux(ctx, report) {
     const size = fs.statSync(image).size;
     if (size !== entry.size) throw new Error(`размер ${size} != ${entry.size} из канала`);
     if (size > m.channel.MAX_INSTALLER_BYTES) throw new Error(`${size} байт больше 512 МиБ`);
-    const urls = m.endpoints.launcherFor(L).installerUrls(version, imageName);
+    const urls = expectedInstallerUrls(m, L, version, imageName);
     if (JSON.stringify(entry.urls) !== JSON.stringify(urls)) throw new Error(`urls ${JSON.stringify(entry.urls)} != ${JSON.stringify(urls)}`);
     return `${(size / 1048576).toFixed(1)} MiB`;
   });

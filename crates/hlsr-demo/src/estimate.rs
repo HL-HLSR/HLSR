@@ -42,6 +42,12 @@ pub struct Profile {
 pub fn profile(key: &str) -> Option<Profile> {
     let (load, rate, per_segment) = match key {
         "ghosting-ghrender" => (12.0, 45.0, 0.0),
+        // Кадры трубой (`-ghrender_pipe`), замер 06.12: 200 к/с на 720p, 140 на 1080p, 90–100 на
+        // 1440p (RTX 4070 Ti, i7-13700K); по умолчанию — с запасом на компьютер слабее.
+        "ghosting-pipe" => (12.0, 160.0, 0.0),
+        // Несколько копий игры разом (замер 06.12, 3 копии: 247 к/с на 1440p, 337 на 1080p); свой
+        // замер, чтобы не смешивать со скоростью одной копии.
+        "ghosting-copies" => (12.0, 280.0, 0.0),
         "ghosting-startdemos" => (12.0, 63.0, 0.0),
         "hl1" => (10.0, 60.0, 1.0),
         "other" => (10.0, 45.0, 0.0),
@@ -60,6 +66,8 @@ pub fn profile(key: &str) -> Option<Profile> {
 fn encode_base(kind: &str) -> f64 {
     match kind {
         "preview" => 600.0,
+        // Видео уже итоговое: перенос в MP4 без кодирования.
+        "copy" => 5000.0,
         "quality-gpu" | "discord-gpu" => 500.0,
         "discord-cpu" => 100.0,
         _ => 90.0,
@@ -77,8 +85,8 @@ fn clamp_rate(rate: f64) -> f64 {
 
 /// `encodeKind(preset, gpu)`: `preview`, `quality-gpu`, `discord-cpu`…
 pub fn encode_kind(preset: &str, gpu: bool) -> String {
-    if preset == "preview" {
-        return "preview".to_owned();
+    if preset == "preview" || preset == "copy" {
+        return preset.to_owned();
     }
     let base = if preset == "discord" {
         "discord"

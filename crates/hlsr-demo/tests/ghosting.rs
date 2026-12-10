@@ -213,7 +213,9 @@ fn config_arguments_and_command_lines_like_049() {
             playlist: input["playlist"].as_str().unwrap(),
             out: input["out"].as_str().unwrap(),
             segments: segments.as_deref(),
+            lead: false,
             config: &config,
+            pipe: None,
         });
         assert_eq!(json!(args), case["args"], "{input}");
     }
@@ -262,6 +264,7 @@ fn timeline_and_range_start_like_049() {
         let out = ghrender::timeline_of(
             &list("segments"),
             &list("timers"),
+            &[],
             input["frames"].as_f64().unwrap(),
             input["fps"].as_f64().unwrap(),
             &starts,
@@ -289,6 +292,84 @@ fn timeline_and_range_start_like_049() {
         let out = ghrender::with_range_start(markers, range);
         assert_eq!(markers_value(&out), case["out"], "{}", input["range"]);
     }
+}
+
+/// Карта ускоряет катсцену (`host_timescale 10`): мод пишет `SCALE`, кадр видео на таком отрезке —
+/// десять кадров игры. Числа — из рендера d3_citadel_05 и d3_breen_01 (кадры 242–766 и 849–2329).
+#[test]
+fn timeline_follows_scale_lines() {
+    use hlsr_demo::planner::{Timing, material_time, normalize_cuts};
+    let line = |text: &str| ghrender::parse_line(text).unwrap().fields;
+    let segments = [
+        line(
+            "SEGMENT n=1 entry=1/2 frame=0 kind=start map=d3_citadel_05 start=2748.800 end=2841.410 timer=2747.386",
+        ),
+        line(
+            "SEGMENT n=2 entry=2/2 frame=839 kind=map map=d3_breen_01 start=2841.420 end=3098.020 timer=2839.980",
+        ),
+    ];
+    let scales = [
+        line("SCALE frame=242 value=10"),
+        line("SCALE frame=766 value=1"),
+        line("SCALE frame=849 value=10"),
+        line("SCALE frame=2329 value=1"),
+    ];
+    let out = ghrender::timeline_of(
+        &segments,
+        &[],
+        &scales,
+        2914.0,
+        60.0,
+        &[100.0, 192.6],
+        449.2,
+    );
+    let fast: Vec<_> = out.cuts.iter().filter(|cut| cut.keep != 0.0).collect();
+    assert_eq!(fast.len(), 2, "{:?}", out.cuts);
+    assert_eq!(
+        (fast[0].from, fast[0].to, fast[0].keep),
+        (104.033, 191.367, 0.1)
+    );
+    assert_eq!(
+        (fast[1].from, fast[1].to, fast[1].keep),
+        (192.767, 439.433, 0.1)
+    );
+    // Вторая карта начинается там же, где в плейлисте: поездка заняла своё время демо.
+    assert_eq!(
+        out.markers
+            .iter()
+            .filter(|m| m.kind == "map")
+            .map(|m| m.t)
+            .collect::<Vec<_>>(),
+        [100.0, 192.6]
+    );
+
+    let timing = Timing {
+        offset: out.offset,
+        cuts: normalize_cuts(&out.cuts),
+    };
+    let frame = |t: f64| material_time(t, &timing) * 60.0;
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 0.5, "{got} вместо {want}");
+    near(frame(104.033), 242.0); // начало поездки
+    near(frame(104.033 + 43.667), 504.0); // её середина: 262 кадра по 10 кадров игры
+    near(frame(191.367), 766.0); // конец
+    near(frame(192.6), 839.0); // вторая карта
+    near(frame(439.433 + 5.0), 2329.0 + 300.0); // 5 с после второй поездки
+    near(frame(449.2), 2914.0); // конец материала
+
+    // Копии: вторая начинается с масштаба 1, хотя первая кончилась на 10.
+    let (first, second) = (
+        [line("SCALE frame=242 value=10")],
+        [line("SCALE frame=10 value=10")],
+    );
+    let joined = ghrender::joined_scales(&[(&first, 0.0), (&second, 839.0)]);
+    let got: Vec<_> = joined
+        .iter()
+        .map(|l| (l.number("frame"), l.number("value")))
+        .collect();
+    assert_eq!(
+        got,
+        [(0.0, 1.0), (242.0, 10.0), (839.0, 1.0), (849.0, 10.0)]
+    );
 }
 
 #[test]
@@ -325,6 +406,14 @@ struct Game {
     exit_silently: bool,
     /// Пауза перед строкой журнала (отмена посреди рендера).
     line_pause: Option<Duration>,
+    /// Мод не открыл трубу кадров (`FAIL code=PIPE_FAILED open`).
+    pipe_broken: bool,
+    /// Кадры трубы — NV12 с видеокарты, не BGRX.
+    pipe_nv12: bool,
+    /// Копия с этим `-ghrender_segments` шлёт BGRX и при `pipe_nv12` (её NV12 не сошёлся).
+    nv12_off: Option<String>,
+    /// Журнал и кадры копии по `-ghrender_segments` (рендер несколькими копиями).
+    parts: Vec<(String, Vec<String>, u32)>,
     launches: Mutex<Vec<StartRequest>>,
     resets: Mutex<Vec<bool>>,
     segments_arg: Mutex<Option<String>>,
@@ -431,16 +520,54 @@ fn simulate(game: Arc<Game>, shared: Arc<Shared>, args: Vec<String>) {
         return;
     }
     let mut frame = 0u32;
-    let write_frame = |frame: &mut u32| {
-        let tmp = out.join(format!("raw_{frame}.tga"));
-        fs::write(&tmp, tga_frame(*frame)).unwrap();
-        fs::rename(&tmp, out.join(format!("f_{frame:04}.tga"))).unwrap();
-        *frame += 1;
-    };
     sleep(20);
     log(game.protocol.as_deref().unwrap_or(ghrender::PROTOCOL));
-    *game.segments_arg.lock().unwrap() = value("-ghrender_segments");
-    for line in &game.journal {
+    // `-ghrender_pipe`: кадры 8×4 (BGRX или NV12) подряд в трубу лаунчера, перед первым — строка
+    // `PIPE`; труба закрывается с выходом.
+    let mut pipe = None;
+    if let Some(path) = value("-ghrender_pipe") {
+        if game.pipe_broken {
+            log("FAIL code=PIPE_FAILED open frames=0");
+            sleep(30);
+            shared.exited(1);
+            return;
+        }
+        pipe = Some(fs::OpenOptions::new().write(true).open(path).unwrap());
+    }
+    let segments = value("-ghrender_segments");
+    let nv12 = game.pipe_nv12 && (game.nv12_off.is_none() || segments != game.nv12_off);
+    let mut write_frame = |frame: &mut u32| {
+        if let Some(pipe) = pipe.as_mut() {
+            let (layout, bytes) = if nv12 {
+                ("bits=12 format=nv12", 8 * 4 * 3 / 2)
+            } else {
+                ("bits=32 format=bgrx", 8 * 4 * 4)
+            };
+            if *frame == 0 {
+                log(&format!(
+                    "PIPE width=8 height=4 {layout} rows=topdown queue=0"
+                ));
+            }
+            let mut data = vec![0u8; bytes];
+            data[0] = (*frame & 0xff) as u8;
+            data[1] = (*frame >> 8) as u8;
+            pipe.write_all(&data).unwrap();
+        } else {
+            let tmp = out.join(format!("raw_{frame}.tga"));
+            fs::write(&tmp, tga_frame(*frame)).unwrap();
+            fs::rename(&tmp, out.join(format!("f_{frame:04}.tga"))).unwrap();
+        }
+        *frame += 1;
+    };
+    let (journal, total_frames) = game
+        .parts
+        .iter()
+        .find(|(arg, ..)| Some(arg) == segments.as_ref())
+        .map_or((&game.journal, game.total_frames), |(_, journal, total)| {
+            (journal, *total)
+        });
+    *game.segments_arg.lock().unwrap() = segments;
+    for line in journal {
         if stopped() {
             return;
         }
@@ -461,7 +588,7 @@ fn simulate(game: Arc<Game>, shared: Arc<Shared>, args: Vec<String>) {
         let done = line.starts_with("DONE");
         if done || line.starts_with("FAIL") {
             if done {
-                while frame < game.total_frames {
+                while frame < total_frames {
                     write_frame(&mut frame);
                 }
                 fs::write(out.join("audio.wav"), b"RIFF\0\0\0\0WAVE").unwrap();
@@ -609,14 +736,22 @@ impl FreeSpace for Plenty {
 struct Sink {
     spawns: Vec<Value>,
     frames: Vec<u32>,
+    /// Кадры каждого запуска FFmpeg (по номеру в `spawns`).
+    parts: Vec<Vec<u32>>,
 }
 
-struct FakeEncoder(Arc<Mutex<Sink>>);
+/// Подставной FFmpeg и номер его запуска в `Sink::spawns`.
+struct FakeEncoder(Arc<Mutex<Sink>>, usize);
 
 impl Encoder for FakeEncoder {
     fn write(&mut self, pixels: &[u8]) -> Result<(), DemoError> {
         let tag = u32::from(pixels[0]) + u32::from(pixels[1]) * 256;
-        self.0.lock().unwrap().frames.push(tag);
+        let mut sink = self.0.lock().unwrap();
+        sink.frames.push(tag);
+        if sink.parts.len() <= self.1 {
+            sink.parts.resize(self.1 + 1, Vec::new());
+        }
+        sink.parts[self.1].push(tag);
         Ok(())
     }
 
@@ -719,12 +854,11 @@ impl Scenario {
         if !real_ffmpeg {
             let spawn_sink = sink.clone();
             adapter = adapter.with_encoder(Box::new(move |exe: &Path, args: &[String]| {
-                spawn_sink
-                    .lock()
-                    .unwrap()
-                    .spawns
+                let mut sink = spawn_sink.lock().unwrap();
+                sink.spawns
                     .push(json!({"exe": exe.to_string_lossy(), "args": args}));
-                Ok(Box::new(FakeEncoder(spawn_sink.clone())) as Box<dyn Encoder>)
+                let index = sink.spawns.len() - 1;
+                Ok(Box::new(FakeEncoder(spawn_sink.clone(), index)) as Box<dyn Encoder>)
             }));
         }
         Scenario {
@@ -775,6 +909,7 @@ impl Scenario {
         if let Some(to) = options["range"]["to"].as_f64() {
             range.to = to;
         }
+        let direct = options.get("direct").map(strings);
         let request = RenderRequest {
             item: &self.item,
             range,
@@ -787,10 +922,12 @@ impl Scenario {
             hud: true,
             own_config: options["ownConfig"] != false,
             own_hud: options["ownHud"] != false,
+            music: options["music"] != false,
             job_dir: &self.job_dir,
             ffmpeg,
             cancel,
             on_progress: progress,
+            direct: direct.as_deref(),
         };
         self.adapter.render(&request)
     }
@@ -1033,6 +1170,176 @@ fn assert_restored(s: &Scenario, what: &str) {
     assert!(!s.jobs_root.join(ghosting::MARKER).exists(), "{what}");
 }
 
+// ---------------------------------------------------------------- труба кадров
+
+const PIPE_CLIENT: [&str; 5] = [
+    "-ghrender",
+    "-ghrender_out",
+    "-ghrender_segments",
+    "-ghrender_pipe",
+    "-ghrender_lead",
+];
+
+fn pipe_game(pipe_broken: bool) -> Game {
+    Game {
+        journal: journal_049(),
+        total_frames: fixture()["adapter"][0]["options"]["totalFrames"]
+            .as_u64()
+            .unwrap() as u32,
+        pipe_broken,
+        ..Game::default()
+    }
+}
+
+fn pipe_arg(launch: &StartRequest) -> Option<String> {
+    let args = argv(&launch.command_line);
+    let at = args.iter().position(|a| a == "-ghrender_pipe")?;
+    args.get(at + 1).cloned()
+}
+
+/// Мод с `-ghrender_pipe`: кадры идут трубой, файлов кадров нет; с аргументами итогового
+/// кодировщика видео сразу итоговое (`video.mp4`), без них — промежуточное, как у файлов.
+#[test]
+fn pipe_frames_reach_ffmpeg_in_order() {
+    let codec = ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"];
+    for (direct, nv12) in [(false, false), (true, false), (false, true), (true, true)] {
+        let s = Scenario::new(
+            Game {
+                pipe_nv12: nv12,
+                ..pipe_game(false)
+            },
+            &PIPE_CLIENT,
+            Duration::from_secs(75),
+            false,
+        );
+        let total = s.game.total_frames;
+        let options = if direct {
+            json!({"direct": codec})
+        } else {
+            json!({})
+        };
+        let fractions = Mutex::new(Vec::new());
+        let material = s
+            .render(&options, &fake_ffmpeg(), &|| false, &|info| {
+                fractions.lock().unwrap().push(info.fraction)
+            })
+            .unwrap();
+        let launches = s.launches();
+        assert_eq!(launches.len(), 1, "{direct}");
+        assert!(pipe_arg(&launches[0]).is_some_and(|pipe| !pipe.is_empty()));
+        let sink = s.sink.lock().unwrap();
+        assert_eq!(sink.frames, (0..total).collect::<Vec<_>>(), "{direct}");
+        assert_eq!(sink.spawns.len(), 1, "{direct}");
+        let args = strings(&sink.spawns[0]["args"]);
+        let pair = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+        assert!(pair("-s", "8x4"), "{args:?}");
+        // NV12 кодировщик берёт как есть (и на входе, и на выходе), с метками цвета; BGRX — нет.
+        let count = |value: &str| args.iter().filter(|a| *a == value).count();
+        assert_eq!(
+            (
+                count("bgr0"),
+                count("nv12"),
+                count("yuv420p"),
+                count("bt709")
+            ),
+            if nv12 { (0, 2, 0, 6) } else { (1, 0, 1, 0) },
+            "{args:?}"
+        );
+        // Половина меток и свой `-pix_fmt` — у входа, до `-i`.
+        let input = args.iter().position(|a| a == "-i").unwrap();
+        let before = |value: &str| args[..input].iter().filter(|a| *a == value).count();
+        assert_eq!(
+            (before("nv12"), before("bt709"), before("tv")),
+            if nv12 { (1, 3, 1) } else { (0, 0, 0) },
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a == "vflip"), "{args:?}");
+        let (encoder, name) = if direct {
+            ("h264_nvenc", "video.mp4")
+        } else {
+            ("libx264", "video.mkv")
+        };
+        assert!(pair("-c:v", encoder), "{args:?}");
+        let video = s.job_dir.join(name).to_string_lossy().into_owned();
+        assert_eq!(args.last(), Some(&video));
+        assert_eq!(material.video, Source::Video(video));
+        assert_eq!(material.direct, direct);
+        assert_eq!(material.frames, Some(f64::from(total)));
+        assert_eq!(material.profile.as_deref(), Some(ghosting::PIPE_PROFILE));
+        assert!(material.audio.is_some(), "{direct}");
+        assert!(fractions.lock().unwrap().iter().any(|f| *f > 0.0));
+        assert_eq!(
+            s.adapter.estimate_profile(&s.item, None, 60.0).key,
+            ghosting::PIPE_PROFILE
+        );
+        assert_restored(&s, "труба кадров");
+    }
+}
+
+/// «Музыка игры» выключена — `+snd_musicvolume 0` в командной строке; включена — команды нет.
+#[test]
+fn music_off_mutes_the_game_music() {
+    for music in [true, false] {
+        let s = Scenario::new(
+            pipe_game(false),
+            &PIPE_CLIENT,
+            Duration::from_secs(75),
+            false,
+        );
+        s.render(&json!({"music": music}), &fake_ffmpeg(), &|| false, &|_| {})
+            .unwrap();
+        let args = argv(&s.launches()[0].command_line);
+        let muted = args
+            .windows(2)
+            .any(|w| w[0] == "+snd_musicvolume" && w[1] == "0");
+        assert_eq!(muted, !music, "{args:?}");
+    }
+}
+
+/// Труба не заработала до первого кадра: игра запускается ещё раз, кадры — файлами, и видео
+/// промежуточное, хотя аргументы итогового кодировщика были.
+#[test]
+fn broken_pipe_falls_back_to_frame_files() {
+    let s = Scenario::new(
+        pipe_game(true),
+        &PIPE_CLIENT,
+        Duration::from_secs(75),
+        false,
+    );
+    let total = s.game.total_frames;
+    let material = s
+        .render(
+            &json!({"direct": ["-c:v", "h264_nvenc"]}),
+            &fake_ffmpeg(),
+            &|| false,
+            &|_| {},
+        )
+        .unwrap();
+    let launches = s.launches();
+    assert_eq!(launches.len(), 2);
+    assert!(pipe_arg(&launches[0]).is_some() && pipe_arg(&launches[1]).is_none());
+    // Mute первой попытки — свой: вторая его не теряет, снимает конец задания.
+    assert!(!launches[0].unmute_all && launches[1].unmute_all);
+    assert_eq!(*s.game.resets.lock().unwrap(), [false, true]);
+    let sink = s.sink.lock().unwrap();
+    assert_eq!(sink.frames, (0..total).collect::<Vec<_>>());
+    let args = strings(&sink.spawns[0]["args"]);
+    assert!(args.iter().any(|a| a == "libx264") && args.iter().any(|a| a == "vflip"));
+    assert!(!material.direct);
+    assert_eq!(material.profile.as_deref(), Some(ghosting::PROFILE));
+    assert_eq!(
+        material.video,
+        Source::Video(s.job_dir.join("video.mkv").to_string_lossy().into_owned())
+    );
+    assert!(
+        s.logger
+            .take()
+            .iter()
+            .any(|(_, message)| message.contains("труба кадров не заработала")),
+    );
+    assert_restored(&s, "откат на файлы");
+}
+
 #[test]
 fn without_ghrender_there_is_no_old_path() {
     // client.dll без -ghrender (1.0.12) или протокол 1: отказ до запуска игры.
@@ -1180,6 +1487,443 @@ fn cancel_mid_render_returns_everything() {
         .unwrap_err();
     assert_eq!(error.code, "CANCELLED");
     assert_restored(&s, "отмена");
+}
+
+// ---------------------------------------------------------------- несколько копий
+
+const CODEC: [&str; 4] = ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"];
+
+/// Журналы копий для записей 1, 3 и 5 рана, как мод пишет их для `-ghrender_segments`: те же
+/// кадры и события, что у одного запуска (`journal_049`), но от начала копии. Копии не с начала
+/// получают и запись перед своими (`-ghrender_lead`): она без кадров и строк, а `kind` первой
+/// своей — от неё.
+fn part_journals() -> Vec<(String, Vec<String>, u32)> {
+    let part = |arg: &str, lines: &[&str], frames: u32| {
+        let mut journal = vec![format!(
+            "JOB playlist=demos/run1/run.ghplaylist out=hlsr-render/x fps=60 width=8 height=4 keyshud=1 intact=0 segments={arg} lead={}",
+            u8::from(arg.contains('-'))
+        )];
+        journal.extend(lines.iter().map(|line| (*line).to_owned()));
+        journal.push(format!(
+            "DONE frames={frames} segments=1 fps=60 audio=audio.wav samples=1 rate=44100 channels=2 blocks=1 data=intact"
+        ));
+        (arg.to_owned(), journal, frames)
+    };
+    vec![
+        part(
+            "1",
+            &[
+                "SEGMENT n=1 entry=1/5 frame=0 kind=start map=m1 start=0.000 end=3.000 timer=0.050 file=demos/run1/segment001.dem",
+                "TIMER frame=0 event=start timer=0.000",
+            ],
+            177,
+        ),
+        part(
+            "1-3",
+            &[
+                "SEGMENT n=1 entry=3/5 frame=0 kind=load map=m1 start=3.010 end=7.010 timer=3.060 file=demos/run1/segment003.dem",
+            ],
+            237,
+        ),
+        part(
+            "3-5",
+            &[
+                "SEGMENT n=1 entry=5/5 frame=0 kind=map map=m2 start=7.020 end=10.000 timer=7.070 file=demos/run1/segment005.dem",
+                "TIMER frame=174 event=finish timer=9.950",
+            ],
+            176,
+        ),
+    ]
+}
+
+fn parallel_game() -> Game {
+    Game {
+        parts: part_journals(),
+        ..pipe_game(false)
+    }
+}
+
+fn with_copies(s: Scenario, copies: usize) -> Scenario {
+    Scenario {
+        adapter: s.adapter.with_copies(copies),
+        ..s
+    }
+}
+
+fn arg_of(launch: &StartRequest, name: &str) -> Option<String> {
+    let args = argv(&launch.command_line);
+    let at = args.iter().position(|a| a == name)?;
+    args.get(at + 1).cloned()
+}
+
+fn job_files(s: &Scenario) -> Vec<String> {
+    let mut files: Vec<String> = fs::read_dir(&s.job_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    files
+}
+
+fn job_path(s: &Scenario, name: &str) -> String {
+    s.job_dir.join(name).to_string_lossy().into_owned()
+}
+
+/// Кадры запуска FFmpeg, который пишет `file`.
+fn frames_into(s: &Scenario, file: &str) -> Vec<u32> {
+    let sink = s.sink.lock().unwrap();
+    let at = sink
+        .spawns
+        .iter()
+        .position(|spawn| strings(&spawn["args"]).last().map(String::as_str) == Some(file))
+        .unwrap_or_else(|| panic!("нет FFmpeg для {file}"));
+    sink.parts.get(at).cloned().unwrap_or_default()
+}
+
+/// Три копии по записи: материал тот же, что у одной копии; каждая копия — свой кусок, папка в
+/// моде и труба; mute ни одна не сбрасывает, его снимает один беззвучный запуск после всех;
+/// материал — списки concat частей, без склейки.
+#[test]
+fn parallel_matches_single_copy() {
+    let run = |copies: usize| {
+        let s = Scenario::new(
+            Game {
+                pipe_nv12: true,
+                ..parallel_game()
+            },
+            &PIPE_CLIENT,
+            Duration::from_secs(75),
+            false,
+        );
+        let s = with_copies(s, copies);
+        let fractions = Mutex::new(Vec::new());
+        let material = s
+            .render(
+                &json!({"direct": CODEC}),
+                &fake_ffmpeg(),
+                &|| false,
+                &|info| fractions.lock().unwrap().push(info.fraction),
+            )
+            .unwrap();
+        (s, material, fractions.into_inner().unwrap())
+    };
+    let (one, single) = {
+        let (s, material, _) = run(1);
+        (s, material)
+    };
+    assert_eq!(one.launches().len(), 1);
+    let (s, material, fractions) = run(3);
+    // У копий свой замер скорости для оценки времени и списки частей вместо файлов; остальное —
+    // как у одной.
+    assert_eq!(material.profile.as_deref(), Some("ghosting-copies"));
+    assert_eq!(single.profile.as_deref(), Some("ghosting-pipe"));
+    assert_eq!(
+        material.video,
+        Source::Video(job_path(&s, "video.ffconcat"))
+    );
+    assert_eq!(material.audio, Some(job_path(&s, "audio.ffconcat")));
+    assert!(material.listed && !single.listed);
+    let same = Material {
+        profile: single.profile.clone(),
+        video: Source::Video(job_path(&s, "video.mp4")),
+        audio: Some(job_path(&s, "audio.wav")),
+        listed: false,
+        ..material.clone()
+    };
+    assert_eq!(
+        s.rel(&material_value(&same)),
+        one.rel(&material_value(&single))
+    );
+    assert!(material.direct && single.direct);
+
+    let launches = s.launches();
+    assert_eq!(launches.len(), 4);
+    for (k, segments) in ["1", "1-3", "3-5"].into_iter().enumerate() {
+        let launch = &launches[k];
+        // Запись-разгон — у копий не с начала.
+        assert_eq!(
+            argv(&launch.command_line).contains(&"-ghrender_lead".to_owned()),
+            k > 0
+        );
+        let out = format!("hlsr-render/abcdef01/p{k}");
+        assert_eq!(arg_of(launch, "-ghrender_out"), Some(out));
+        assert_eq!(
+            arg_of(launch, "-ghrender_segments").as_deref(),
+            Some(segments)
+        );
+        assert!(arg_of(launch, "-ghrender_pipe").is_some());
+        assert!(launch.unmute_all && launch.reset_command_line.is_empty() && !launch.reset_only);
+        let total = [177, 237, 176][k];
+        assert_eq!(
+            frames_into(&s, &job_path(&s, &format!("video-{k}.mp4"))),
+            (0..total).collect::<Vec<u32>>()
+        );
+    }
+    let reset = &launches[3];
+    assert!(reset.reset_only && !reset.mute);
+    assert!(
+        reset
+            .command_line
+            .contains("hlsr-render/abcdef01/reset.log")
+    );
+    assert_eq!(*s.game.resets.lock().unwrap(), [false, false, false]);
+    assert_ne!(
+        s.store
+            .lock()
+            .unwrap()
+            .get(ghosting::UNMUTE_PENDING)
+            .cloned(),
+        Some(Value::Bool(true))
+    );
+
+    // Без склейки: FFmpeg — только кодировщики копий.
+    assert_eq!(s.sink.lock().unwrap().spawns.len(), 3);
+    let list = |kind: &str, ext: &str| {
+        let mut text = "ffconcat version 1.0\n".to_owned();
+        for (k, duration) in ["2.950000", "3.950000", "2.933333"].iter().enumerate() {
+            text += &format!("file '{kind}-{k}.{ext}'\nduration {duration}\n");
+        }
+        text
+    };
+    for (kind, ext) in [("video", "mp4"), ("audio", "wav")] {
+        let file = s.job_dir.join(format!("{kind}.ffconcat"));
+        assert_eq!(fs::read_to_string(file).unwrap(), list(kind, ext));
+    }
+    // Части остаются (видео частей подставной FFmpeg не пишет).
+    assert_eq!(
+        job_files(&s),
+        [
+            "audio-0.wav",
+            "audio-1.wav",
+            "audio-2.wav",
+            "audio.ffconcat",
+            "video.ffconcat"
+        ]
+    );
+    assert!(fractions.iter().any(|f| *f > 0.0));
+    assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{fractions:?}");
+    assert!(
+        !s.logger
+            .take()
+            .iter()
+            .any(|(_, message)| message.contains("не удался"))
+    );
+    assert_restored(&s, "копии");
+}
+
+/// Копия упала (`FAIL`): остальные закрываются без сброса mute, их остатки убираются, и задание
+/// целиком идёт одной копией; её сброс снимает и mute копий.
+#[test]
+fn parallel_failure_falls_back() {
+    let mut parts = part_journals();
+    parts[1].1.truncate(2);
+    parts[1].1.push("FAIL code=WRITE_FAILED frames=0".into());
+    let s = Scenario::new(
+        Game {
+            parts,
+            ..pipe_game(false)
+        },
+        &PIPE_CLIENT,
+        Duration::from_secs(75),
+        false,
+    );
+    let s = with_copies(s, 3);
+    // Как будто части и списки уже были: откат их убирает.
+    for name in ["video-1.mp4", "audio-0.wav", "video.ffconcat"] {
+        fs::write(s.job_dir.join(name), b"part").unwrap();
+    }
+    let material = s
+        .render(
+            &json!({"direct": CODEC}),
+            &fake_ffmpeg(),
+            &|| false,
+            &|_| {},
+        )
+        .unwrap();
+    let launches = s.launches();
+    assert_eq!(launches.len(), 4);
+    let last = &launches[3];
+    assert_eq!(
+        arg_of(last, "-ghrender_out").as_deref(),
+        Some("hlsr-render/abcdef01")
+    );
+    assert_eq!(arg_of(last, "-ghrender_segments"), None);
+    assert!(last.unmute_all && !last.reset_command_line.is_empty() && !last.reset_only);
+    assert_eq!(*s.game.resets.lock().unwrap(), [false, false, false, true]);
+    assert_eq!(material.video, Source::Video(job_path(&s, "video.mp4")));
+    assert!(material.direct && !material.listed);
+    assert_eq!(material.frames, Some(590.0));
+    assert_eq!(
+        frames_into(&s, &job_path(&s, "video.mp4")),
+        (0..590).collect::<Vec<u32>>()
+    );
+    // Ни частей, ни списков (видео одной копии подставной FFmpeg не пишет).
+    assert_eq!(job_files(&s), ["audio.wav"]);
+    assert!(s.logger.take().iter().any(|(_, message)| message
+        == "[demo] Ghosting -ghrender: параллельный рендер не удался (RENDER_FAILED: FAIL code=WRITE_FAILED frames=0) — повторяю одной копией"));
+    assert_restored(&s, "откат на одну копию");
+}
+
+/// У одной копии NV12 не сошёлся, она шлёт BGRX: части с разными метками цвета список не
+/// склеит — задание идёт одной копией.
+#[test]
+fn parallel_mixed_formats_fall_back() {
+    let s = Scenario::new(
+        Game {
+            pipe_nv12: true,
+            nv12_off: Some("1-3".into()),
+            ..parallel_game()
+        },
+        &PIPE_CLIENT,
+        Duration::from_secs(75),
+        false,
+    );
+    let s = with_copies(s, 3);
+    let material = s
+        .render(
+            &json!({"direct": CODEC}),
+            &fake_ffmpeg(),
+            &|| false,
+            &|_| {},
+        )
+        .unwrap();
+    // Копии дошли до конца: три копии, их сброс mute и одна копия заново.
+    assert_eq!(s.launches().len(), 5);
+    assert!(material.direct && !material.listed);
+    assert_eq!(material.frames, Some(590.0));
+    assert!(s.logger.take().iter().any(|(_, message)| message
+        == "[demo] Ghosting -ghrender: параллельный рендер не удался (RENDER_FAILED: Копии дали кадры в разном формате) — повторяю одной копией"));
+}
+
+#[test]
+fn parallel_cancel_stops_all() {
+    let game = Game {
+        line_pause: Some(Duration::from_millis(80)),
+        ..parallel_game()
+    };
+    let s = with_copies(
+        Scenario::new(game, &PIPE_CLIENT, Duration::from_secs(75), false),
+        3,
+    );
+    // Отмена, когда все три копии уже играют.
+    let cancel = || s.game.launches.lock().unwrap().len() >= 3;
+    let error = s
+        .render(&json!({"direct": CODEC}), &fake_ffmpeg(), &cancel, &|_| {})
+        .unwrap_err();
+    assert_eq!(error.code, "CANCELLED");
+    let launches = s.launches();
+    assert_eq!(launches.len(), 4);
+    assert!(launches[3].reset_only);
+    assert_eq!(*s.game.resets.lock().unwrap(), [false, false, false]);
+    assert_ne!(
+        s.store
+            .lock()
+            .unwrap()
+            .get(ghosting::UNMUTE_PENDING)
+            .cloned(),
+        Some(Value::Bool(true))
+    );
+    assert_restored(&s, "отмена копий");
+}
+
+/// Копии — только трубой в итоговый кодировщик и с записью-разгоном: старый мод без трубы или без
+/// `-ghrender_lead`, промежуточное видео — одна копия.
+#[test]
+fn parallel_needs_pipe() {
+    for (client, options) in [
+        (&PROTOCOL_2[..], json!({"direct": CODEC})),
+        (&PIPE_CLIENT[..4], json!({"direct": CODEC})),
+        (&PIPE_CLIENT[..], json!({})),
+    ] {
+        let s = with_copies(
+            Scenario::new(parallel_game(), client, Duration::from_secs(75), false),
+            3,
+        );
+        let material = s
+            .render(&options, &fake_ffmpeg(), &|| false, &|_| {})
+            .unwrap();
+        let launches = s.launches();
+        assert_eq!(launches.len(), 1, "{options}");
+        assert_eq!(
+            arg_of(&launches[0], "-ghrender_out").as_deref(),
+            Some("hlsr-render/abcdef01")
+        );
+        assert_eq!(material.frames, Some(590.0));
+        assert_restored(&s, "одна копия");
+    }
+}
+
+#[test]
+fn split_even_shifted_joined() {
+    let split = |frames: &[f64], parts: usize| -> Vec<(usize, usize)> {
+        ghrender::split_even(frames, parts)
+            .into_iter()
+            .map(|span| (span.start, span.end))
+            .collect()
+    };
+    assert_eq!(split(&[177.0, 237.0, 176.0], 3), [(0, 1), (1, 2), (2, 3)]);
+    assert_eq!(split(&[10.0, 1000.0, 10.0], 2), [(0, 2), (2, 3)]);
+    assert_eq!(split(&[1000.0, 1.0, 1.0], 3), [(0, 1), (1, 2), (2, 3)]);
+    assert_eq!(split(&[5.0; 10], 3), [(0, 4), (4, 7), (7, 10)]);
+    assert_eq!(split(&[1.0, 2.0], 5), [(0, 1), (1, 2)]);
+    assert_eq!(split(&[7.0], 3), [(0, 1)]);
+    assert!(split(&[], 3).is_empty());
+
+    let line = |text: &str| ghrender::parse_line(text).unwrap().fields;
+    assert_eq!(
+        ghrender::shifted(
+            &[
+                line("TIMER frame=4 event=finish"),
+                line("X frame=none"),
+                line("X a=1")
+            ],
+            177.0
+        ),
+        [
+            line("TIMER frame=181 event=finish"),
+            line("X frame=none"),
+            line("X a=1")
+        ]
+    );
+    let parts: Vec<Vec<Fields>> = part_journals()
+        .iter()
+        .map(|(_, journal, _)| {
+            journal
+                .iter()
+                .filter(|text| text.starts_with("SEGMENT"))
+                .map(|text| line(text))
+                .collect()
+        })
+        .collect();
+    let joined = ghrender::joined(&[(&parts[0], 0.0), (&parts[1], 177.0), (&parts[2], 414.0)]);
+    let got: Vec<(&str, &str)> = joined
+        .iter()
+        .map(|line| (line.get("frame").unwrap(), line.get("kind").unwrap()))
+        .collect();
+    assert_eq!(got, [("0", "start"), ("177", "load"), ("414", "map")]);
+}
+
+#[test]
+fn copies_by_hardware_and_length() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let ten_minutes = 60.0 * 600.0;
+    let copies = |forced, hw, cpus, ram, frames, picked| {
+        ghosting::copies_for(forced, hw, cpus, ram, frames, 60.0, picked)
+    };
+    // Вручную — без правил железа и длины, не больше записей.
+    assert_eq!(copies(Some(3), false, 1, None, 1.0, 2), 2);
+    assert_eq!(copies(Some(0), true, 32, Some(64 * GIB), ten_minutes, 9), 1);
+    // Без кодировщика видеокарты — одна.
+    assert_eq!(copies(None, false, 32, Some(64 * GIB), ten_minutes, 9), 1);
+    assert_eq!(copies(None, true, 32, Some(64 * GIB), ten_minutes, 9), 3);
+    assert_eq!(copies(None, true, 12, Some(64 * GIB), ten_minutes, 9), 2);
+    assert_eq!(copies(None, true, 5, Some(64 * GIB), ten_minutes, 9), 1);
+    assert_eq!(copies(None, true, 32, Some(7 * GIB), ten_minutes, 9), 2);
+    assert_eq!(copies(None, true, 32, None, ten_minutes, 9), 1);
+    // Видео по 2 минуты на копию: 250 с — две, 200 с — одна.
+    assert_eq!(copies(None, true, 32, Some(64 * GIB), 60.0 * 250.0, 9), 2);
+    assert_eq!(copies(None, true, 32, Some(64 * GIB), 60.0 * 200.0, 9), 1);
+    assert_eq!(copies(None, true, 32, Some(64 * GIB), ten_minutes, 2), 2);
 }
 
 /// Папка с ffmpeg: подмена `HLSR_DEMO_FFMPEG` или PATH (как `tests/ffmpeg_job.rs`).
@@ -1333,7 +2077,7 @@ fn linux_ghosting_uses_hl2_linux_client_so_and_xvfb_without_registry() {
     let adapter = GhostingAdapter::new(ports, Arc::new(Plenty))
         .with_timeouts(Duration::from_secs(3), Duration::from_secs(75))
         .with_encoder(Box::new(move |_exe: &Path, _args: &[String]| {
-            Ok(Box::new(FakeEncoder(spawn_sink.clone())) as Box<dyn Encoder>)
+            Ok(Box::new(FakeEncoder(spawn_sink.clone(), 0)) as Box<dyn Encoder>)
         }));
 
     assert!(adapter.can_render(&item).is_ok());
@@ -1353,10 +2097,12 @@ fn linux_ghosting_uses_hl2_linux_client_so_and_xvfb_without_registry() {
         hud: true,
         own_config: true,
         own_hud: true,
+        music: true,
         job_dir: &job_dir,
         ffmpeg: &fake_ffmpeg(),
         cancel: &|| false,
         on_progress: &|_| {},
+        direct: None,
     };
     let material = adapter.render(&request).unwrap();
     assert!(material.frames.unwrap_or(0.0) > 0.0);
@@ -1481,10 +2227,12 @@ fn linux_live_hl2_linux_ghosting_preview_e2e() {
         hud: true,
         own_config: true,
         own_hud: true,
+        music: true,
         job_dir: &job_dir,
         ffmpeg: &located,
         cancel: &|| false,
         on_progress: &|_| {},
+        direct: None,
     };
     let material = adapter.render(&request).expect("live Linux render");
     let Source::Video(video) = &material.video else {
@@ -1516,4 +2264,165 @@ fn linux_live_hl2_linux_ghosting_preview_e2e() {
             .map(Path::new)
             .is_some_and(Path::exists)
     );
+}
+
+/// Живой экспорт на Windows: настоящая игра на скрытом столе помощника, FFmpeg и всё задание
+/// ([`hlsr_demo::jobs::run_job`]) — рендер, итог, проверка ffprobe. Игре нужен Steam.
+/// `HLSR_LIVE_GHOSTING_DIR` — папка игры, `HLSR_LIVE_PLAYLIST` — плейлист рана из `demos/` мода,
+/// `HLSR_LIVE_FFMPEG_DIR` — папка FFmpeg, `HLSR_LIVE_OUT` — куда положить видео и `result.json`
+/// (итог, замер, журнал); по желанию `HLSR_LIVE_HEIGHT`, `HLSR_LIVE_FPS`, `HLSR_LIVE_FROM`,
+/// `HLSR_LIVE_TO` (секунды), `HLSR_LIVE_ENCODER` (кодировщик FFmpeg) и `HLSR_LIVE_COPIES` (копий
+/// игры разом).
+#[cfg(windows)]
+#[test]
+#[ignore = "живая игра Ghosting и FFmpeg: рендер и экспорт целиком"]
+fn windows_live_ghosting_export_e2e() {
+    use hlsr_demo::game_render::WinRegistry;
+    use hlsr_demo::jobs::{self, JobKind, JobOptions};
+    use hlsr_demo::planner::{self, PlanOptions};
+    use hlsr_demo::render_host::RenderHost;
+
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("нет {name}"));
+    let number = |name: &str, default: f64| {
+        std::env::var(name)
+            .ok()
+            .map_or(default, |value| value.parse().unwrap())
+    };
+    let install = PathBuf::from(var("HLSR_LIVE_GHOSTING_DIR"));
+    let tools = PathBuf::from(var("HLSR_LIVE_FFMPEG_DIR"));
+    let out = PathBuf::from(var("HLSR_LIVE_OUT"));
+    let encoder = std::env::var("HLSR_LIVE_ENCODER").unwrap_or_else(|_| "h264_nvenc".to_owned());
+    let item = describe_playlist(Path::new(&var("HLSR_LIVE_PLAYLIST")), "live");
+    // HLSR_LIVE_PRESET, HLSR_LIVE_MAX_BITRATE; HLSR_LIVE_MUSIC=0 и HLSR_LIVE_OWN_CONFIG=0 — выключить.
+    let off = |name: &str| std::env::var(name).is_ok_and(|value| value == "0");
+    let raw = json!({
+        "preset": std::env::var("HLSR_LIVE_PRESET").unwrap_or_else(|_| "quality".to_owned()),
+        "maxBitrate": number("HLSR_LIVE_MAX_BITRATE", 0.0),
+        "music": !off("HLSR_LIVE_MUSIC"),
+        "ownConfig": !off("HLSR_LIVE_OWN_CONFIG"),
+        "height": number("HLSR_LIVE_HEIGHT", 720.0),
+        "fps": number("HLSR_LIVE_FPS", 60.0),
+        "encoder": if encoder == "libx264" { "cpu" } else { "gpu" },
+        "range": {
+            "from": number("HLSR_LIVE_FROM", 0.0),
+            "to": number("HLSR_LIVE_TO", item.duration.unwrap()),
+        },
+    });
+    let settings = planner::normalize_settings(&raw, item.duration, false).unwrap();
+    let plan = planner::plan_export(
+        &settings,
+        &PlanOptions {
+            encoder: Some(encoder),
+            output_duration: (settings.range.to - settings.range.from) / settings.speed,
+            limit_bytes: None,
+            warnings: Vec::new(),
+        },
+    )
+    .unwrap();
+    let jobs_root = out.join("jobs");
+    let logger = Arc::new(MemoryLogger::default());
+    let host_logger = logger.clone();
+    let found = install.clone();
+    let ports = Ports {
+        windows: true,
+        jobs_root: Some(jobs_root.clone()),
+        store: None,
+        logger: logger.clone(),
+        registry: Box::new(WinRegistry::current_user()),
+        inspector: Box::new(NoProcesses),
+        install_path: Box::new(move || Some(found.clone())),
+        game_running: Box::new(|_| false),
+        game_busy: Box::new(|| false),
+        steam_status: Box::new(|| SteamStatus {
+            ok: true,
+            code: None,
+        }),
+        screen_size: Box::new(|| Some((3840, 2160))),
+        host_factory: Box::new(move || Box::new(RenderHost::new(host_logger.clone()))),
+    };
+    let mut adapter = GhostingAdapter::new(ports, Arc::new(Plenty));
+    // HLSR_LIVE_COPIES: столько копий игры разом вместо выбора по железу.
+    if let Ok(copies) = std::env::var("HLSR_LIVE_COPIES") {
+        adapter = adapter.with_copies(copies.parse().unwrap());
+    }
+    let located = Located {
+        ffmpeg: tools.join("ffmpeg.exe"),
+        ffprobe: tools.join("ffprobe.exe"),
+        source: "env",
+    };
+    // HLSR_LIVE_BREAK_PIPE: занять трубу раньше игры — она получит отказ (PIPE_FAILED open),
+    // и лаунчер должен перейти на файлы кадров.
+    if std::env::var_os("HLSR_LIVE_BREAK_PIPE").is_some() {
+        thread::spawn(|| {
+            loop {
+                let pipe = fs::read_dir(r"\\.\pipe\").ok().and_then(|dir| {
+                    dir.flatten().map(|entry| entry.path()).find(|path| {
+                        path.file_name()
+                            .is_some_and(|name| name.to_string_lossy().starts_with("hlsr-render-"))
+                    })
+                });
+                if let Some(file) =
+                    pipe.and_then(|path| fs::OpenOptions::new().write(true).open(path).ok())
+                {
+                    thread::sleep(Duration::from_secs(3600));
+                    drop(file);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+    }
+    // HLSR_LIVE_CANCEL_AFTER: отмена задания через столько секунд.
+    let cancel_after = std::env::var("HLSR_LIVE_CANCEL_AFTER")
+        .ok()
+        .map(|value| value.parse::<f64>().unwrap());
+    let started = std::time::Instant::now();
+    let cancel = || cancel_after.is_some_and(|after| started.elapsed().as_secs_f64() > after);
+    let outcome = adapter.can_render(&item).and_then(|()| {
+        jobs::run_job(&JobOptions {
+            id: "live0001",
+            kind: JobKind::Export,
+            item: &item,
+            adapter: &adapter,
+            settings: &settings,
+            plan: &plan,
+            root: &jobs_root,
+            output_dir: Some(&out.join("Videos")),
+            extra_markers: &[],
+            ffmpeg: &located,
+            cancel: &cancel,
+            on_progress: None,
+            on_spawn: None,
+            logger: Some(&*logger),
+            run_fn: None,
+            ffprobe_fn: None,
+        })
+    });
+    let logs: Vec<Value> = logger
+        .take()
+        .into_iter()
+        .map(|(level, message)| json!([level, message]))
+        .collect();
+    let report = match &outcome {
+        Ok(result) => json!({
+            "file": result.file.to_string_lossy(),
+            "size": result.size,
+            "encoder": result.encoder,
+            "stats": result.stats.to_value(),
+        }),
+        Err(error) => json!({"error": error_value(error)}),
+    };
+    let report = json!({
+        "settings": settings.to_value(),
+        "seconds": started.elapsed().as_secs_f64(),
+        "result": report,
+        "logs": logs,
+    });
+    fs::create_dir_all(&out).unwrap();
+    fs::write(
+        out.join("result.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    outcome.expect("живой экспорт");
 }

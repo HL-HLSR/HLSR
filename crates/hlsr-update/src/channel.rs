@@ -50,7 +50,9 @@ pub fn default_public_keys() -> Vec<String> {
 }
 
 const CHANNEL_FILE: &str = "launcher-channel.json";
-const GITHUB_RELEASE_BASE: &str = "https://github.com/HL-HLSR/HLSR-Releases/releases";
+/// Выпуски лаунчера — в репозитории исходников; HL-HLSR/HLSR-Releases остался архивом для
+/// лаунчеров старше версии-моста (см. `hlsr-delivery::delivery_endpoints`).
+const GITHUB_RELEASE_BASE: &str = "https://github.com/HL-HLSR/HLSR/releases";
 /// Куски обновления чанками общие для платформ.
 pub const LAUNCHER_CHUNKS_BASE: &str = "https://hlsr.pro/downloads/launcher/chunks";
 
@@ -65,23 +67,20 @@ pub struct LauncherEndpoints {
     pub channel_urls: [String; 2],
     pub latest_yml_urls: [String; 2],
     pub feed_urls: [String; 2],
-    tag_prefix: &'static str,
 }
 
 /// `launcherFor(platform)`.
 pub fn launcher_for(platform: Platform) -> LauncherEndpoints {
-    let (primary_base, fallback_base, latest_yml, tag_prefix) = match platform {
+    let (primary_base, fallback_base, latest_yml) = match platform {
         Platform::Linux => (
             "https://hlsr.pro/downloads/launcher/linux/stable",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/download/linux-stable",
+            "https://github.com/HL-HLSR/HLSR/releases/download/linux-stable",
             "latest-linux.yml",
-            "linux-v",
         ),
         Platform::Win32 => (
             "https://hlsr.pro/downloads/launcher/stable",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/latest/download",
+            "https://github.com/HL-HLSR/HLSR/releases/download/win-stable",
             "latest.yml",
-            "v",
         ),
     };
     LauncherEndpoints {
@@ -97,7 +96,6 @@ pub fn launcher_for(platform: Platform) -> LauncherEndpoints {
             format!("{fallback_base}/{latest_yml}"),
         ],
         feed_urls: [primary_base.to_owned(), fallback_base.to_owned()],
-        tag_prefix,
     }
 }
 
@@ -111,16 +109,13 @@ impl LauncherEndpoints {
     pub fn installer_urls(&self, version: &str, installer_name: &str) -> [String; 2] {
         [
             format!("{}/{installer_name}", self.primary_base),
-            format!(
-                "{GITHUB_RELEASE_BASE}/download/{}{version}/{installer_name}",
-                self.tag_prefix
-            ),
+            format!("{GITHUB_RELEASE_BASE}/download/v{version}/{installer_name}"),
         ]
     }
 
-    /// `releaseTag(version)`: `v0.5.0` или `linux-v0.5.0`.
+    /// `releaseTag(version)`: `v0.5.7`, один выпуск на версию для обеих ОС.
     pub fn release_tag(&self, version: &str) -> String {
-        format!("{}{version}", self.tag_prefix)
+        format!("v{version}")
     }
 
     /// Манифест чанков версии лежит рядом с установщиком. Только на hlsr.pro: в релиз GitHub нельзя

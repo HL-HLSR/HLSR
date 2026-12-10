@@ -44,7 +44,6 @@ fn page_section(id: &str) -> Option<&'static str> {
         "gs-keyboard" => "keyboard",
         "gs-scripts" => "scripts",
         "gs-launch" => "launch",
-        "gs-demos" => "demos",
         "gs-ghosts" => "ghosts",
         _ => return None,
     })
@@ -54,9 +53,8 @@ fn page_section(id: &str) -> Option<&'static str> {
 /// сборки («hl1-won»…).
 pub fn steps_for(engine: &str, game_id: &str) -> Vec<TourStep> {
     let mut ids = vec!["configs-tab", "configs-games"];
-    // Внешний вид и демо: HL1 и Ghosting.
-    let has_look = engine == "goldsrc" || game_id == GHOSTING_ID;
-    if has_look {
+    // Внешний вид: HL1 и Ghosting.
+    if engine == "goldsrc" || game_id == GHOSTING_ID {
         ids.push("gs-personal");
     }
     ids.extend([
@@ -70,9 +68,6 @@ pub fn steps_for(engine: &str, game_id: &str) -> Vec<TourStep> {
         ids.push("gs-scripts");
     }
     ids.push("gs-launch");
-    if has_look {
-        ids.push("gs-demos");
-    }
     if game_id == GHOSTING_ID {
         ids.push("gs-ghosts");
     }
@@ -157,11 +152,10 @@ mod tests {
                 "configs-export",
                 "gs-keyboard",
                 "gs-scripts",
-                "gs-launch",
-                "gs-demos"
+                "gs-launch"
             ]
         );
-        // У HL2 нет внешнего вида, демо и призраков; у Ghosting есть призраки.
+        // У HL2 нет внешнего вида и призраков; у Ghosting есть призраки.
         assert_eq!(
             ids(&steps_for("source", "hl2-4260")),
             [
@@ -185,7 +179,6 @@ mod tests {
                 "configs-export",
                 "gs-keyboard",
                 "gs-launch",
-                "gs-demos",
                 "gs-ghosts"
             ]
         );
@@ -205,7 +198,6 @@ mod tests {
             "gs-keyboard" => Some("keyboard"),
             "gs-scripts" => Some("scripts"),
             "gs-launch" => Some("launch"),
-            "gs-demos" => Some("demos"),
             "gs-ghosts" => Some("ghosts"),
             other => panic!("{other}"),
         };

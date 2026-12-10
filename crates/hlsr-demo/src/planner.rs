@@ -47,7 +47,10 @@ pub const RESOLUTIONS: [Resolution; 4] = [
 /// `FPS`.
 pub const FPS: [u32; 3] = [30, 60, 120];
 /// Пресеты окна экспорта; `preview` подставляет только предпросмотр.
-pub const PRESETS: [&str; 2] = ["quality", "discord"];
+pub const PRESETS: [&str; 3] = ["youtube", "quality", "discord"];
+/// Потолок битрейта видео у пресета YouTube, Мбит/с; 0 — сколько советует YouTube
+/// ([`youtube_bps`]).
+pub const MAX_BITRATES: [u32; 5] = [0, 12, 24, 35, 50];
 /// `ENCODER_MODES`.
 pub const ENCODER_MODES: [&str; 3] = ["auto", "gpu", "cpu"];
 /// Порядок «Авто»: первый рабочий GPU, иначе процессор.
@@ -58,7 +61,7 @@ pub const CPU_ENCODER: &str = "libx264";
 pub const SPEED_MIN: f64 = 0.25;
 pub const SPEED_MAX: f64 = 4.0;
 /// Настройки вида в кадре: переключатели «Дополнительных настроек» предпросмотра и экспорта.
-pub const VIEW_KEYS: [&str; 4] = ["keyhud", "hud", "ownConfig", "ownHud"];
+pub const VIEW_KEYS: [&str; 5] = ["keyhud", "hud", "ownConfig", "ownHud", "music"];
 /// `chapter` и `finish` — главы HL2 и финиш рана Source.
 pub const MARKER_TYPES: [&str; 6] = ["map", "segment", "saveload", "timer", "chapter", "finish"];
 
@@ -82,9 +85,24 @@ fn audio_bps_of(preset: &str) -> f64 {
     }
 }
 
-/// Грубая оценка размера для качества по CRF/CQ (точного размера там нет).
+/// Грубая оценка размера для качества по CRF/CQ (точного размера там нет): бит на пиксель кадра.
+/// У `quality` — замер на быстром ране HL2: NVENC `-cq 19` даёт 0,29–0,35 от 720p до 1440p,
+/// libx264 `-preset slow -crf 18` на тех же отрезках — 0,85–1,07 от этого.
 fn rough_bits_per_pixel(preset: &str) -> f64 {
-    if preset == "preview" { 0.03 } else { 0.08 }
+    if preset == "preview" { 0.03 } else { 0.3 }
+}
+
+/// Битрейт видео, который YouTube советует для загрузки SDR (верх диапазона), бит/с: строки
+/// 720p, 1080p, 1440p и 2160p его таблицы, столбцы до 30 кадров/с и до 60. Выше 60 кадров/с в
+/// таблице нет — как 60.
+pub fn youtube_bps(height: u32, fps: u32) -> f64 {
+    let (standard, high) = match height {
+        0..=720 => (5.0, 7.5),
+        721..=1080 => (8.0, 12.0),
+        1081..=1440 => (16.0, 24.0),
+        _ => (45.0, 68.0),
+    };
+    (if fps > 30 { high } else { standard }) * 1e6
 }
 
 /// `PIX_FMT[encoder] || "yuv420p"`.
@@ -120,6 +138,10 @@ pub struct Settings {
     pub own_config: bool,
     /// HUD из «Персонализации» (иначе стандартный).
     pub own_hud: bool,
+    /// Музыка игры — как в конфиге (иначе её громкость 0).
+    pub music: bool,
+    /// Потолок битрейта пресета YouTube из [`MAX_BITRATES`], Мбит/с.
+    pub max_bitrate: u32,
     /// `auto`, `gpu`, `cpu`.
     pub encoder: String,
     pub width: u32,
@@ -140,6 +162,8 @@ impl Settings {
             "hud": self.hud,
             "ownConfig": self.own_config,
             "ownHud": self.own_hud,
+            "music": self.music,
+            "maxBitrate": self.max_bitrate,
             "encoder": self.encoder,
             "width": self.width,
             "speed": js_number(self.speed),
@@ -155,7 +179,7 @@ pub(crate) fn range_value(range: Range) -> Value {
 /// `DEFAULTS` (`preview == false`) или `PREVIEW` — значения по умолчанию как объект настроек.
 pub fn defaults(preview: bool) -> Value {
     let mut out = json!({
-        "preset": if preview { "preview" } else { "quality" },
+        "preset": if preview { "preview" } else { "youtube" },
         "height": if preview { 720 } else { 1080 },
         "fps": if preview { 30 } else { 60 },
         "audio": true,
@@ -166,6 +190,8 @@ pub fn defaults(preview: bool) -> Value {
         "hud": true,
         "ownConfig": true,
         "ownHud": true,
+        "music": true,
+        "maxBitrate": 0,
     });
     if preview {
         out.as_object_mut().expect("объект").shift_remove("encoder");
@@ -207,11 +233,13 @@ pub fn normalize_settings(
     let flag = |key: &str, default: bool| given(key).map_or(default, |v| *v == Value::Bool(true));
 
     let presets: &[&str] = if allow_preview {
-        &["quality", "discord", "preview"]
+        &["youtube", "quality", "discord", "preview"]
     } else {
         &PRESETS
     };
+    // Без пресета — «quality», как в 0.4.9; YouTube по умолчанию ставят `defaults` и окно.
     let preset = choose_text("preset", presets, "quality")?;
+    let max_bitrate = choose_number("maxBitrate", &MAX_BITRATES, 0)?;
     let heights = RESOLUTIONS.map(|item| item.height);
     let height = choose_number("height", &heights, 1080)?;
     let fps = choose_number("fps", &FPS, 60)?;
@@ -221,6 +249,7 @@ pub fn normalize_settings(
     let hud = flag("hud", true);
     let own_config = flag("ownConfig", true);
     let own_hud = flag("ownHud", true);
+    let music = flag("music", true);
     let encoder = choose_text("encoder", &ENCODER_MODES, "auto")?;
     let width = resolution_of(height).expect("высота из списка").width;
 
@@ -260,6 +289,8 @@ pub fn normalize_settings(
         hud,
         own_config,
         own_hud,
+        music,
+        max_bitrate,
         encoder,
         width,
         speed,
@@ -291,27 +322,36 @@ pub fn atempo_chain(speed: f64) -> Vec<f64> {
     chain
 }
 
-/// `normalizeCuts(cuts)`: конечные, непустые, от нуля; по началу; пересекающиеся слиты.
+/// `normalizeCuts(cuts)`: конечные, непустые, от нуля; по началу; пересекающиеся слиты (с одной
+/// долей `keep`: ускоренный отрезок и вырезанный рядом с ним остаются порознь).
 pub fn normalize_cuts(cuts: &[Cut]) -> Vec<Cut> {
     let mut sorted: Vec<Cut> = cuts
         .iter()
         .copied()
         .filter(|cut| {
-            cut.from.is_finite() && cut.to.is_finite() && cut.to > cut.from && cut.from >= 0.0
+            cut.from.is_finite()
+                && cut.to.is_finite()
+                && cut.to > cut.from
+                && cut.from >= 0.0
+                && cut.keep.is_finite()
+                && cut.keep >= 0.0
         })
         .collect();
     sorted.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap_or(Ordering::Equal));
     let mut merged: Vec<Cut> = Vec::new();
     for cut in sorted {
         match merged.last_mut() {
-            Some(last) if cut.from <= last.to => last.to = last.to.max(cut.to),
+            Some(last) if cut.from <= last.to && cut.keep == last.keep => {
+                last.to = last.to.max(cut.to);
+            }
             _ => merged.push(cut),
         }
     }
     merged
 }
 
-/// Начало материала (время демо) и вырезанные из него участки (загрузки).
+/// Начало материала (время демо) и вырезанные из него участки (загрузки; ускоренные катсцены —
+/// с долей `keep`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timing {
     pub offset: f64,
@@ -325,7 +365,7 @@ pub fn material_time(t: f64, timing: &Timing) -> f64 {
         let a = cut.from.max(timing.offset);
         let b = cut.to.min(t);
         if b > a {
-            removed += b - a;
+            removed += (b - a) * (1.0 - cut.keep);
         }
     }
     (t - timing.offset - removed).max(0.0)
@@ -649,9 +689,18 @@ pub fn plan_export(settings: &Settings, options: &PlanOptions) -> Result<Plan, D
         let pixels =
             f64::from(settings.width) * f64::from(settings.height) * f64::from(settings.fps);
         plan.audio_bps = audio_bps;
-        plan.estimated_bytes = math_round(
-            (pixels * rough_bits_per_pixel(&settings.preset) + audio_bps) * duration / 8.0,
-        );
+        let video_bps = if settings.preset == "youtube" {
+            // Качество с потолком: размер итога — не больше этого битрейта на всю длину.
+            let cap = match settings.max_bitrate {
+                0 => youtube_bps(settings.height, settings.fps),
+                mbps => f64::from(mbps) * 1e6,
+            };
+            plan.video_bps = Some(cap);
+            cap
+        } else {
+            pixels * rough_bits_per_pixel(&settings.preset)
+        };
+        plan.estimated_bytes = math_round((video_bps + audio_bps) * duration / 8.0);
     }
     if plan.encoder == CPU_ENCODER && (settings.height >= 2160 || settings.fps >= 120) {
         plan.warnings.push("CPU_SLOW".to_owned());
@@ -755,6 +804,8 @@ pub fn video_codec_args(plan: &Plan, pass: u8, passlog: &str) -> Result<Vec<Stri
     let encoder = plan.encoder.as_str();
     let discord = plan.preset == "discord";
     let preview = plan.preset == "preview";
+    // Качество с потолком битрейта (YouTube).
+    let capped = plan.mode == "quality" && plan.video_bps.is_some();
     // `String(null)` и `null * 2` у плана без битрейта.
     let bps = plan
         .video_bps
@@ -769,6 +820,13 @@ pub fn video_codec_args(plan: &Plan, pass: u8, passlog: &str) -> Result<Vec<Stri
             "-bufsize".to_owned(),
             bufsize.clone(),
         ]
+    };
+    let cap = || -> Vec<String> {
+        if capped {
+            rate().split_off(2)
+        } else {
+            Vec::new()
+        }
     };
     let mut args = vec![
         "-c:v".to_owned(),
@@ -802,19 +860,26 @@ pub fn video_codec_args(plan: &Plan, pass: u8, passlog: &str) -> Result<Vec<Stri
             } else {
                 &["-preset", "slow", "-crf", "18"]
             }));
+            args.extend(cap());
         }
         "h264_nvenc" if discord => {
             args.extend(strings(&["-preset", "p5", "-tune", "hq", "-rc", "vbr"]));
             args.extend(rate());
         }
-        "h264_nvenc" => args.extend(strings(if preview {
-            &["-preset", "p2", "-rc", "vbr", "-cq", "28", "-b:v", "0"]
-        } else {
-            &[
-                "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
-            ]
-        })),
-        "h264_qsv" if discord => {
+        "h264_nvenc" => {
+            args.extend(strings(if preview {
+                &["-preset", "p2", "-rc", "vbr", "-cq", "28", "-b:v", "0"]
+            } else {
+                &[
+                    "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+                ]
+            }));
+            args.extend(cap());
+        }
+        // shortcut: у QSV и AMF потолок — обычный битрейт: спокойные сцены весят столько же,
+        // сколько быстрые. Качество с потолком (QSV `-global_quality` + `-maxrate`, AMF `qvbr`) —
+        // когда будет на чём проверить: таких видеокарт на стенде нет.
+        "h264_qsv" if discord || capped => {
             args.extend(strings(&["-preset", "slower"]));
             args.extend(rate());
         }
@@ -823,7 +888,7 @@ pub fn video_codec_args(plan: &Plan, pass: u8, passlog: &str) -> Result<Vec<Stri
         } else {
             &["-preset", "slower", "-global_quality", "20"]
         })),
-        "h264_amf" if discord => {
+        "h264_amf" if discord || capped => {
             args.extend(strings(&["-quality", "quality", "-rc", "vbr_peak"]));
             args.extend(rate());
         }
@@ -859,6 +924,8 @@ pub struct EncodeMaterial {
     pub source: Source,
     pub audio: Option<String>,
     pub overlay: Option<String>,
+    /// Видео и звук — списки concat частей: перенос читает их с начала, без `-ss`.
+    pub listed: bool,
 }
 
 /// Отрезок материала `{start, duration}`.
@@ -878,12 +945,95 @@ pub fn encode_args(
     passlog: &str,
     null_target: &str,
 ) -> Result<Vec<String>, DemoError> {
-    let seek = [
+    build_args(
+        material,
+        trim,
+        plan,
+        output,
+        pass,
+        passlog,
+        null_target,
+        false,
+        false,
+    )
+}
+
+/// Видео адаптера уже закодировано итоговым кодировщиком ([`crate::jobs::RenderRequest::direct`]):
+/// в MP4 оно переносится как есть (`-c:v copy`), кодируется только звук.
+///
+/// `fast` — перенос без лишних проходов: оглавление пишется сразу в начало файла, в оставленное
+/// под него место ([`moov_reserve`]), а не переносится вторым проходом `+faststart` по всему
+/// файлу; звук кодирует быстрый кодер AAC (на 128–192 кбит/с он не хуже обычного). Замер на 51 мин
+/// 1440p60 (25 ГБ): 137 с → 49 с. Не хватило места — FFmpeg кончает ошибкой: перенос повторяют
+/// без `fast`.
+pub fn copy_args(
+    material: &EncodeMaterial,
+    trim: Trim,
+    plan: &Plan,
+    output: &str,
+    fast: bool,
+) -> Vec<String> {
+    build_args(material, trim, plan, output, 0, "", "", true, fast)
+        .expect("без кодировщика ошибки нет")
+}
+
+/// Место под оглавление MP4 (`-moov_size`), байт: на кадр и на пакет звука таблицы stts, ctts,
+/// stsz, stsc, co64 и stss занимают до 44 байт (замер: 18,5), остальное — заголовки. Лишнее
+/// остаётся в файле пустым блоком.
+fn moov_reserve(plan: &Plan) -> u64 {
+    let samples = plan.output_duration * (f64::from(plan.fps) + 48_000.0 / 1024.0);
+    (1 << 20) + 48 * samples.ceil() as u64
+}
+
+/// Склейка списков concat частей в `video_out` (и `audio_out`) без перекодирования. Без `-ss`
+/// перед `-i`: поиск в списке concat с B-кадрами в частях уходит к следующему ключевому кадру.
+pub fn join_args(
+    video_list: &str,
+    audio_list: Option<&str>,
+    video_out: &str,
+    audio_out: &str,
+) -> Vec<String> {
+    let mut args = strings(&[
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        video_list,
+    ]);
+    if let Some(list) = audio_list {
+        args.extend(strings(&["-i", list]));
+    }
+    args.extend(strings(&["-map", "0:v:0", "-c", "copy", video_out]));
+    if audio_list.is_some() {
+        args.extend(strings(&["-map", "1:a:0", "-c", "copy", audio_out]));
+    }
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_args(
+    material: &EncodeMaterial,
+    trim: Trim,
+    plan: &Plan,
+    output: &str,
+    pass: u8,
+    passlog: &str,
+    null_target: &str,
+    copy: bool,
+    fast: bool,
+) -> Result<Vec<String>, DemoError> {
+    let mut seek = vec![
         "-ss".to_owned(),
         num(trim.start),
         "-t".to_owned(),
         num(trim.duration),
     ];
+    // Списки частей — только с начала (см. [`join_args`]).
+    if copy && material.listed {
+        seek.drain(..2);
+    }
     let mut args = strings(&[
         "-hide_banner",
         "-nostdin",
@@ -925,18 +1075,25 @@ pub fn encode_args(
         args.push("-map".to_owned());
         args.push("1:a:0".to_owned());
     }
-    let overlay = material.overlay.as_ref().map(|file| Overlay {
-        file: file.clone(),
-        start: trim.start,
-    });
-    args.push("-filter:v".to_owned());
-    args.push(video_filter(plan, overlay.as_ref()));
-    args.extend(video_codec_args(plan, pass.max(1), passlog)?);
+    if copy {
+        args.extend(strings(&["-c:v", "copy"]));
+    } else {
+        let overlay = material.overlay.as_ref().map(|file| Overlay {
+            file: file.clone(),
+            start: trim.start,
+        });
+        args.push("-filter:v".to_owned());
+        args.push(video_filter(plan, overlay.as_ref()));
+        args.extend(video_codec_args(plan, pass.max(1), passlog)?);
+    }
     if audio.is_some() {
         args.push("-filter:a".to_owned());
         args.push(audio_filter(plan.speed));
         args.extend(strings(&["-c:a", "aac", "-b:a"]));
         args.push(number_to_string(plan.audio_bps));
+        if fast {
+            args.extend(strings(&["-aac_coder", "fast"]));
+        }
         args.extend(strings(&["-ac", "2"]));
     } else {
         args.push("-an".to_owned());
@@ -945,6 +1102,12 @@ pub fn encode_args(
     args.push(num(plan.output_duration));
     if pass == 1 {
         args.extend(strings(&["-f", "null", null_target]));
+    } else if fast {
+        args.extend(strings(&[
+            "-moov_size",
+            &moov_reserve(plan).to_string(),
+            output,
+        ]));
     } else {
         args.extend(strings(&["-movflags", "+faststart", output]));
     }
@@ -969,12 +1132,62 @@ mod tests {
         let settings = normalize_settings(&defaults(false), Some(10.0), false).unwrap();
         assert_eq!(
             (settings.height, settings.fps, settings.preset.as_str()),
-            (1080, 60, "quality")
+            (1080, 60, "youtube")
         );
         let preview = normalize_settings(&defaults(true), Some(10.0), true).unwrap();
         assert_eq!(
             (preview.height, preview.fps, preview.encoder.as_str()),
             (720, 30, "auto")
         );
+    }
+
+    fn youtube_plan(height: u32, fps: u32, max_bitrate: u32, encoder: &str) -> Plan {
+        let raw =
+            json!({"preset": "youtube", "height": height, "fps": fps, "maxBitrate": max_bitrate});
+        let settings = normalize_settings(&raw, Some(100.0), false).unwrap();
+        let options = PlanOptions {
+            encoder: Some(encoder.to_owned()),
+            output_duration: 100.0,
+            limit_bytes: None,
+            warnings: Vec::new(),
+        };
+        plan_export(&settings, &options).unwrap()
+    }
+
+    /// «Авто» — таблица YouTube, число — оно само; режим остаётся «quality» (прямой экспорт),
+    /// размер итога — этот битрейт на всю длину.
+    #[test]
+    fn youtube_caps_the_bitrate_and_the_size() {
+        for (height, fps, max, mbps) in [
+            (720, 60, 0, 7.5),
+            (1080, 30, 0, 8.0),
+            (1080, 60, 0, 12.0),
+            (1440, 60, 0, 24.0),
+            (2160, 60, 0, 68.0),
+            (1440, 60, 35, 35.0),
+        ] {
+            let plan = youtube_plan(height, fps, max, "h264_nvenc");
+            assert_eq!((plan.mode, plan.video_bps), ("quality", Some(mbps * 1e6)));
+            assert_eq!(
+                plan.estimated_bytes,
+                (mbps * 1e6 + plan.audio_bps) * 100.0 / 8.0
+            );
+        }
+        let error = normalize_settings(&json!({"maxBitrate": 13}), Some(10.0), false).unwrap_err();
+        assert_eq!(error.details["field"], "maxBitrate");
+    }
+
+    #[test]
+    fn youtube_cap_reaches_every_encoder() {
+        let args = |encoder: &str| {
+            video_codec_args(&youtube_plan(1440, 60, 0, encoder), 0, "")
+                .unwrap()
+                .join(" ")
+        };
+        let cap = "-maxrate 24000000 -bufsize 48000000";
+        assert!(args("h264_nvenc").ends_with(&format!("-rc vbr -cq 19 -b:v 0 {cap}")));
+        assert!(args("libx264").ends_with(&format!("-preset slow -crf 18 {cap}")));
+        assert!(args("h264_qsv").ends_with(&format!("-preset slower -b:v 24000000 {cap}")));
+        assert!(args("h264_amf").ends_with(&format!("-rc vbr_peak -b:v 24000000 {cap}")));
     }
 }

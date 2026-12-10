@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range as Span;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -32,6 +33,11 @@ pub struct Caps {
     pub ghrender: bool,
     /// Диапазон записей (`-ghrender_segments`, протокол 2).
     pub segments: bool,
+    /// Кадры в трубу лаунчера вместо файлов (`-ghrender_pipe`, [`crate::frame_pipe`]).
+    pub pipe: bool,
+    /// Запись-разгон перед своими (`-ghrender_lead`): без неё копия игры не с начала рана
+    /// показывает стартовые анимации HUD.
+    pub lead: bool,
 }
 
 static CAPS_CACHE: Mutex<Option<HashMap<String, Caps>>> = Mutex::new(None);
@@ -92,6 +98,8 @@ pub fn client_caps(mod_dir: &Path) -> std::io::Result<Caps> {
         let caps = Caps {
             ghrender: contains(&data, b"-ghrender_out"),
             segments: contains(&data, b"-ghrender_segments"),
+            pipe: contains(&data, b"-ghrender_pipe"),
+            lead: contains(&data, b"-ghrender_lead"),
         };
         let mut cache = CAPS_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -203,8 +211,12 @@ pub struct GameArgs<'a> {
     /// Папка задания от папки мода.
     pub out: &'a str,
     pub segments: Option<&'a str>,
+    /// Первая запись `segments` только проигрывается (`-ghrender_lead`), кадры — со второй.
+    pub lead: bool,
     /// `configArguments` (стандартный конфиг или HUD игрока).
     pub config: &'a [String],
+    /// Труба кадров ([`crate::frame_pipe::FramePipe::path`]); нет — кадры файлами.
+    pub pipe: Option<&'a str>,
 }
 
 fn flag(value: bool) -> String {
@@ -231,8 +243,14 @@ pub fn game_arguments(a: &GameArgs) -> Vec<String> {
     if let Some(segments) = a.segments {
         args.extend(["-ghrender_segments".into(), segments.to_owned()]);
     }
+    if a.lead {
+        args.push("-ghrender_lead".into());
+    }
     args.extend(["-ghrender_keyshud".into(), flag(a.keyhud)]);
     args.extend(["-ghrender_intact".into(), flag(a.integrity)]);
+    if let Some(pipe) = a.pipe {
+        args.extend(["-ghrender_pipe".into(), pipe.to_owned()]);
+    }
     // Консоль рендера — в папке задания, не в журнал игрока (con_logfile из его autoexec).
     args.extend(["+con_logfile".into(), format!("{}/console.log", a.out)]);
     // Громкость попадает в audio.wav; у игрока бывает 0,05.
@@ -333,6 +351,8 @@ pub fn fail_code(code: &str) -> Option<&'static str> {
         "SEGMENT_UNSAFE" => "SEGMENT_UNSAFE",
         "DEMO_FAILED" => "DEMO_OPEN_FAILED",
         "CANCELLED" => "GAME_ERROR",
+        // Труба кадров не открылась или кадры в неё не идут: адаптер повторяет рендер файлами.
+        "PIPE_FAILED" => "PIPE_FAILED",
         "WRITE_FAILED" | "NO_FRAMES" | "INTERNAL" => "RENDER_FAILED",
         _ => return None,
     })
@@ -377,15 +397,47 @@ struct Anchor<'a> {
 /// отбрасывает начало сегмента, пока таймер рана не пошёл: первый кадр сегмента — начало
 /// записи плюс (timer − start). Между показанными сегментами всё лишнее (отброшенные кадры, пустые
 /// записи) уходит в `cuts`; хвост после последнего кадра — тоже, чтобы конец интервала не ушёл за
-/// видео.
+/// видео. `scales` — строки `SCALE frame= value=`: с этого кадра кадр видео — `value` кадров игры
+/// (карта ускоряет катсцену через `host_timescale`); такой отрезок времени демо идёт в `cuts` с
+/// долей `keep = 1/value`.
 pub fn timeline_of(
     segments: &[Fields],
     timers: &[Fields],
+    scales: &[Fields],
     frames: f64,
     fps: f64,
     starts: &[f64],
     total: f64,
 ) -> Timeline {
+    let mut rates: Vec<(f64, f64)> = scales
+        .iter()
+        .map(|line| (line.number("frame") / fps, line.number("value")))
+        .filter(|(m, value)| *m >= 0.0 && value.is_finite() && *value > 0.0)
+        .collect();
+    rates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Куски видео от `a` до `b` с одним масштабом: (от, до, масштаб).
+    let pieces = |a: f64, b: f64| {
+        let mut out = Vec::new();
+        let (mut at, mut rate) = (a, 1.0);
+        for &(m, value) in &rates {
+            if m > a && m < b && value != rate {
+                out.push((at, m, rate));
+                at = m;
+            }
+            if m < b {
+                rate = value;
+            }
+        }
+        out.push((at, b, rate));
+        out
+    };
+    // Время демо, прошедшее за видео от `a` до `b`.
+    let elapsed = |a: f64, b: f64| -> f64 {
+        pieces(a, b)
+            .iter()
+            .map(|(from, to, rate)| (to - from) * rate)
+            .sum()
+    };
     let mut anchors: Vec<Anchor> = Vec::new();
     for line in segments {
         let Some(entry) = entry_number(line.get("entry")) else {
@@ -408,7 +460,9 @@ pub fn timeline_of(
         };
         let m = frame / fps;
         // Мод оставил больше кадров, чем длилась запись: время демо не идёт назад.
-        let floor = anchors.last().map_or(0.0, |prev| prev.d + (m - prev.m));
+        let floor = anchors
+            .last()
+            .map_or(0.0, |prev| prev.d + elapsed(prev.m, m));
         let d = (demo_start + gate).max(floor);
         anchors.push(Anchor { m, d, line, entry });
     }
@@ -422,15 +476,16 @@ pub fn timeline_of(
                 anchor = item;
             }
         }
-        anchor.d + (m - anchor.m)
+        anchor.d + elapsed(anchor.m, m)
     };
     let mut cuts = Vec::new();
     for pair in anchors.windows(2) {
-        let from = pair[0].d + (pair[1].m - pair[0].m);
+        let from = pair[0].d + elapsed(pair[0].m, pair[1].m);
         if pair[1].d - from > 0.0005 {
             cuts.push(Cut {
                 from: round3(from),
                 to: round3(pair[1].d),
+                keep: 0.0,
             });
         }
     }
@@ -439,7 +494,26 @@ pub fn timeline_of(
         cuts.push(Cut {
             from: round3(end),
             to: round3(total),
+            keep: 0.0,
         });
+    }
+    for (k, anchor) in anchors.iter().enumerate() {
+        // Не дальше последнего кадра: там уже хвост, вырезанный выше.
+        let until = anchors
+            .get(k + 1)
+            .map_or(frames / fps, |next| next.m.min(frames / fps));
+        let mut d = anchor.d;
+        for (from, to, rate) in pieces(anchor.m, until) {
+            let length = (to - from) * rate;
+            if rate != 1.0 && length > 0.0005 {
+                cuts.push(Cut {
+                    from: round3(d),
+                    to: round3(d + length),
+                    keep: 1.0 / rate,
+                });
+            }
+            d += length;
+        }
     }
 
     let mut markers = Vec::new();
@@ -483,6 +557,91 @@ pub fn timeline_of(
         cuts,
         markers,
     }
+}
+
+/// Строки журнала одной копии игры с `frame=` от начала всего видео: `by` — кадров в копиях до
+/// неё. Нечисловой `frame=` остаётся как был.
+pub fn shifted(lines: &[Fields], by: f64) -> Vec<Fields> {
+    lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone();
+            let frame = line.number("frame");
+            if frame.is_finite() {
+                line.set("frame", &number_to_string(frame + by));
+            }
+            line
+        })
+        .collect()
+}
+
+/// Строки `SEGMENT` копий подряд (`by` — кадров до копии), как в журнале одного запуска: у мода
+/// первая показанная запись — `kind=start`, следующие — `map`, если карта другая (без учёта
+/// регистра), иначе `load`.
+pub fn joined(parts: &[(&[Fields], f64)]) -> Vec<Fields> {
+    let mut out: Vec<Fields> = Vec::new();
+    for (lines, by) in parts {
+        for (i, mut line) in shifted(lines, *by).into_iter().enumerate() {
+            if i == 0
+                && line.get("kind") == Some("start")
+                && let Some(prev) = out.last()
+            {
+                let map = |line: &Fields| line.get("map").unwrap_or_default().to_ascii_lowercase();
+                line.set(
+                    "kind",
+                    if map(prev) == map(&line) {
+                        "load"
+                    } else {
+                        "map"
+                    },
+                );
+            }
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// Строки `SCALE` копий подряд (`by` — кадров до копии): мод пишет строку только при смене, а
+/// каждая копия начинает с масштаба 1 — её первый кадр возвращает его.
+pub fn joined_scales(parts: &[(&[Fields], f64)]) -> Vec<Fields> {
+    let mut out = Vec::new();
+    for (lines, by) in parts {
+        let mut reset = Fields::default();
+        reset.set("frame", &number_to_string(*by));
+        reset.set("value", "1");
+        out.push(reset);
+        out.extend(shifted(lines, *by));
+    }
+    out
+}
+
+/// `parts` кусков записей подряд по их кадрам `frames`: ни один не пуст, `k`-й кончается на первой
+/// записи, где сумма с начала дошла до `k·total/parts`. Записей меньше `parts` — по записи на кусок.
+pub fn split_even(frames: &[f64], parts: usize) -> Vec<Span<usize>> {
+    let n = frames.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let parts = parts.clamp(1, n);
+    let total: f64 = frames.iter().sum();
+    let mut out = Vec::with_capacity(parts);
+    let (mut start, mut sum) = (0, 0.0);
+    for (i, frame) in frames.iter().enumerate() {
+        let k = out.len() + 1;
+        if k == parts {
+            break;
+        }
+        sum += frame;
+        // После i записей должно хватить остальным кускам.
+        let left = n - i - 1;
+        if left >= parts - k && (sum >= total * k as f64 / parts as f64 || left == parts - k) {
+            out.push(start..i + 1);
+            start = i + 1;
+        }
+    }
+    out.push(start..n);
+    out
 }
 
 /// `withRangeStart(markers, range)`: интервал начинается внутри карты — метка карты в его

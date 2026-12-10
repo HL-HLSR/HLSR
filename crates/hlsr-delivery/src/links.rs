@@ -7,7 +7,7 @@ pub const LINKS: [(&str, &str); 18] = [
     ("privacy", "https://hlsr.pro/privacy/"),
     ("terms", "https://hlsr.pro/terms/"),
     // Отступление от 0.4.9 (решение владельца, 0.5.0): исходники и выпуски — HL-HLSR/HLSR.
-    // Обновления по-прежнему качаются из HLSR-Releases (delivery_endpoints, hlsr-update::channel).
+    // Запасной источник обновлений — там же (delivery_endpoints, hlsr-update::channel).
     ("github", "https://github.com/HL-HLSR/HLSR"),
     ("releases", "https://github.com/HL-HLSR/HLSR/releases"),
     ("discord", "https://discord.com/invite/8Np6brWBuz"),

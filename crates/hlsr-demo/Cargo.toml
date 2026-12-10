@@ -27,7 +27,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+# fs: FIFO трубы кадров (frame_pipe).
+rustix = { workspace = true, features = ["fs", "process"] }
 
 # Помощник рендера: скрытый стол, задание, процессы, реестр (windows-sys) и звуковые сессии
 # через COM (windows: IAudioSessionManager2, ISimpleAudioVolume).
@@ -36,11 +37,16 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    # SetNamedSecurityInfoW: права сохранённого видео от его папки (jobs::inherit_acl).
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 windows = { version = "0.62.2", features = [

@@ -3,7 +3,7 @@
 
 use super::count;
 use super::panel::DemoPanel;
-use crate::icons::{fa_glyph, icon, svg_icon};
+use crate::icons::{chevron, fa_glyph, icon, svg_icon};
 use crate::kit::button::white;
 use crate::layer::TipExt;
 use crate::motion::{Timing, hover, mix};
@@ -299,6 +299,9 @@ impl DemoPanel {
             for (gi, group) in groups.iter().enumerate() {
                 entries.push(Entry::Title(gi));
                 keys.push(format!("g:{}", group.id));
+                if s.group_collapsed(&group.id) {
+                    continue;
+                }
                 for (ii, item) in group.items.iter().enumerate() {
                     entries.push(Entry::Item(gi, ii));
                     let id = item
@@ -326,39 +329,67 @@ impl DemoPanel {
                             (_, Some(name)) => name.to_owned(),
                             _ => self.t("#L_DEMO_GROUP_OTHER", &[]),
                         };
-                        let dim = theme.color("l-text-dim");
-                        let lead = match group_logo(&group.id) {
-                            Some(path) => Some(svg_icon(path, 16., dim).into_any_element()),
-                            None if group.id == "manual" => Some(
-                                fa_glyph("fas fa-folder-plus", 12.)
-                                    .text_color(dim)
-                                    .into_any_element(),
-                            ),
-                            None => None,
+                        // Заголовок — кнопка: сворачивает и разворачивает записи группы.
+                        let collapsed = s.group_collapsed(&group.id);
+                        let (dim, text) = (theme.color("l-text-dim"), theme.color("l-text"));
+                        let logo = group_logo(&group.id);
+                        let manual = group.id == "manual";
+                        let id = SharedString::from(format!("dmp-group-{}", group.id));
+                        let super::Focus {
+                            handle,
+                            ring: focus,
+                        } = super::focus(&id.clone().into(), 6., 0., window, cx);
+                        let on_click = {
+                            let group_id = group.id.clone();
+                            self.act(cx, move |this, _, _| this.toggle_group(&group_id))
                         };
-                        let title = div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.))
-                            .mb(u(4.))
-                            .px(u(8.))
-                            .text_color(dim)
-                            .children(lead)
-                            .child(crate::text::spaced(
-                                name.to_uppercase(),
-                                11.5,
-                                20.,
-                                FontWeight::SEMIBOLD,
-                                0.05,
-                                dim,
-                            ))
-                            .child(count(group.items.len(), &theme));
+                        let badge = count(group.items.len(), &theme);
+                        let inner = id.clone();
+                        let title = hover(id.clone(), Timing::fast(), move |t| {
+                            let color = mix(dim, text, t);
+                            let lead = match logo {
+                                Some(path) => Some(svg_icon(path, 16., color).into_any_element()),
+                                None if manual => Some(
+                                    fa_glyph("fas fa-folder-plus", 12.)
+                                        .text_color(color)
+                                        .into_any_element(),
+                                ),
+                                None => None,
+                            };
+                            div()
+                                .id(inner)
+                                .role(Role::Button)
+                                .button_text()
+                                .relative()
+                                .track_focus(&handle)
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .mb(u(4.))
+                                .px(u(8.))
+                                .cursor_pointer()
+                                .text_color(color)
+                                .children(lead)
+                                .child(crate::text::spaced(
+                                    name.to_uppercase(),
+                                    11.5,
+                                    20.,
+                                    FontWeight::SEMIBOLD,
+                                    0.05,
+                                    color,
+                                ))
+                                .child(badge)
+                                .child(div().flex_1())
+                                .child(chevron(9., if collapsed { -90. } else { 0. }, color))
+                                .children(focus)
+                                .on_click(move |event, window, cx| on_click(event, window, cx))
+                        });
                         list = list.child(
                             div()
                                 .flex_none()
                                 .when(gi > 0, |el| el.pt(u(14.)))
-                                .when(!group.items.is_empty(), |el| el.pb(u(2.)))
-                                .child(title),
+                                .when(!collapsed && !group.items.is_empty(), |el| el.pb(u(2.)))
+                                .child(crate::snap::target(id, title)),
                         );
                     }
                     Entry::Item(gi, ii) => {

@@ -28,6 +28,7 @@ use hlsr_ui::controllers::demo_panel::{
     Answer as Reply, Carried, DemoPanel as State, JobKind, Next, Tab,
 };
 use hlsr_ui::controllers::demo_tool::ClipRange;
+use hlsr_ui::controllers::game_demos::PackNext;
 use hlsr_ui::controllers::shell::Confirm;
 use hlsr_ui::services::Services;
 use serde_json::{Value, json};
@@ -229,6 +230,11 @@ impl DemoPanel {
     }
 
     fn on_event(&mut self, channel: &str, payload: &Value, cx: &mut Context<Self>) {
+        if channel == "game-demos-pack-progress" {
+            self.s.pack_progress(payload);
+            cx.notify();
+            return;
+        }
         if !channel.starts_with("demo-") {
             return;
         }
@@ -352,6 +358,115 @@ impl DemoPanel {
         );
     }
 
+    // ---------- файлы демок игры: zip и удаление ----------
+
+    /// «Упаковать в архив»: демки записи — в zip папки `Demos` библиотеки; готовый архив
+    /// показывается в папке, как в прежнем разделе «Демо».
+    pub(super) fn pack_item(&mut self, cx: &mut Context<Self>) {
+        let Some((game, files)) = self.s.pack_begin() else {
+            return;
+        };
+        let game = json!(game);
+        self.call(
+            "game-demos-list",
+            vec![game.clone()],
+            cx,
+            move |this, answer, cx| {
+                let t = this.translate();
+                let Some(items) = this.s.pack_listed(&files, &answer, &t) else {
+                    this.load_list(cx);
+                    return;
+                };
+                this.call(
+                    "game-demos-pack",
+                    vec![game, items],
+                    cx,
+                    |this, answer, cx| {
+                        let t = this.translate();
+                        match this.s.pack_done(&answer, &t) {
+                            PackNext::Reveal(name) => {
+                                let args = vec![json!(name)];
+                                fire(&this.services, "game-demos-archive-reveal", args, cx);
+                            }
+                            PackNext::Reload => this.load_list(cx),
+                            PackNext::Nothing => {}
+                        }
+                    },
+                );
+            },
+        );
+    }
+
+    /// «Показать в папке» у готового архива.
+    pub(super) fn reveal_archive(&self, cx: &mut Context<Self>) {
+        if let Some(archive) = &self.s.files.demos.archive {
+            let args = vec![json!(archive.name)];
+            fire(&self.services, "game-demos-archive-reveal", args, cx);
+        }
+    }
+
+    pub(super) fn ask_delete_files(&mut self) {
+        self.s.ask_delete_files();
+    }
+
+    /// Ответ на вопрос удаления демок: пути вопроса сверяются со свежим списком игры, потом файлы
+    /// удаляются по одному до первого отказа.
+    fn delete_files_resolved(&mut self, accepted: bool, cx: &mut Context<Self>) {
+        let Some(ask) = self.s.delete_files_resolved(accepted) else {
+            cx.notify();
+            return;
+        };
+        let services = self.services.clone();
+        let game = json!(ask.game);
+        cx.spawn(async move |this, cx| {
+            let listed: Reply = services
+                .invoke("game-demos-list", vec![game.clone()])
+                .await
+                .map_err(|_| ());
+            // Страницы уже нет — файлов нет, удаление не начинается.
+            let targets = this
+                .update(cx, |this, _| {
+                    let t = this.translate();
+                    this.s.delete_files_listed(&ask.files, &listed, &t)
+                })
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let mut answers: Vec<Reply> = Vec::new();
+            for (dir, name) in &targets {
+                let answer: Reply = services
+                    .invoke(
+                        "game-runs-delete",
+                        vec![game.clone(), json!(name), json!(dir)],
+                    )
+                    .await
+                    .map_err(|_| ());
+                let failed = !matches!(&answer, Ok(value) if value["status"] == "ok");
+                answers.push(answer);
+                if failed {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                let t = this.translate();
+                this.s.delete_files_done(&ask.id, &answers, &t);
+                this.load_list(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ответ окна подтверждения — тому, кто спрашивал.
+    fn confirm_resolved(&mut self, accepted: bool, cx: &mut Context<Self>) {
+        if self.s.files.confirm.is_some() {
+            self.delete_files_resolved(accepted, cx);
+        } else {
+            self.delete_resolved(accepted, cx);
+        }
+    }
+
     pub(super) fn move_segment(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
         let Some((id, order)) = self.s.reorder_begin(index, delta) else {
             return;
@@ -384,6 +499,10 @@ impl DemoPanel {
 
     pub(super) fn toggle_card(&mut self) {
         self.s.toggle_card();
+    }
+
+    pub(super) fn toggle_group(&mut self, id: &str) {
+        self.s.toggle_group(id);
     }
 
     // ---------- плеер, предпросмотр, экспорт ----------
@@ -892,12 +1011,13 @@ impl DemoPanel {
         )
     }
 
-    /// Окно подтверждения удаления видео (ConfirmModal 0.4.9).
+    /// Окно подтверждения удаления: видео (ConfirmModal 0.4.9) или демок игры с диска.
     fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pending = self.s.rendered.confirm.clone();
-        if pending.is_some() != self.confirm.is_open() {
+        let files = self.s.files.confirm.is_some();
+        if (pending.is_some() || files) != self.confirm.is_open() {
             cx.defer_in(window, |this, window, cx| {
-                if this.s.rendered.confirm.is_some() {
+                if this.s.rendered.confirm.is_some() || this.s.files.confirm.is_some() {
                     this.confirm.open(window, cx);
                 } else {
                     this.confirm.close(window, cx);
@@ -905,19 +1025,31 @@ impl DemoPanel {
                 cx.notify();
             });
         }
-        let card = pending.map(|name| {
-            let request = Confirm {
+        // Порядок — как в `confirm_resolved`: сначала демки игры (вопросы друг друга не пускают).
+        let request = match (files, pending) {
+            (true, _) => Some(Confirm {
+                title: self.t("#L_GS_GHOST_DELETE_CONFIRM", &[]),
+                text: self.t("#L_DEMO_FILES_DELETE_TEXT", &[]),
+                items: self.s.delete_files_items(),
+                confirm_label: Some(self.t("#L_GS_GHOST_DELETE_YES", &[])),
+                danger: true,
+                ..Confirm::default()
+            }),
+            (false, Some(name)) => Some(Confirm {
                 title: self.t("#L_DEMO_RENDERED_DELETE_TITLE", &[]),
                 text: self.t("#L_DEMO_RENDERED_DELETE_TEXT", &[]),
                 items: State::delete_items(&name),
                 confirm_label: Some(self.t("#L_DEMO_RENDERED_DELETE_OK", &[])),
                 danger: true,
                 ..Confirm::default()
-            };
+            }),
+            (false, None) => None,
+        };
+        let card = request.map(|request| {
             let weak = cx.weak_entity();
             let on_answer: OnAnswer = Rc::new(move |answer, _, cx| {
                 weak.update(cx, |this, cx| {
-                    this.delete_resolved(answer == Answer::Accept, cx)
+                    this.confirm_resolved(answer == Answer::Accept, cx)
                 })
                 .ok();
             });
@@ -926,7 +1058,7 @@ impl DemoPanel {
                 .into_any_element()
         });
         let on_close = listen(cx, |this: &mut DemoPanel, _, cx| {
-            this.delete_resolved(false, cx)
+            this.confirm_resolved(false, cx)
         });
         self.confirm
             .render(window, cx, on_close, move || {

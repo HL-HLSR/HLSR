@@ -137,6 +137,10 @@ pub struct Launch {
 /// Идущий рендер (`this.active`).
 pub struct Active {
     pub host: Option<Box<dyn Host>>,
+    /// Копии игры, которые рендерят разом ([`GameRender::start_copy`]): mute сами не снимают.
+    pub copies: Vec<Box<dyn Host>>,
+    /// Беззвучный запуск-сброс mute после всех копий ([`GameRender::stop_copies`]).
+    pub after_copies: Option<StartRequest>,
     /// Папка задания внутри игры: удаляется в конце.
     pub mod_job_dir: Option<PathBuf>,
     /// Реестр снят и ждёт возврата.
@@ -153,6 +157,8 @@ impl Active {
     fn new(muted: bool, pending_before: bool) -> Active {
         Active {
             host: None,
+            copies: Vec::new(),
+            after_copies: None,
             mod_job_dir: None,
             registry: false,
             muted,
@@ -161,14 +167,22 @@ impl Active {
         }
     }
 
+    /// Помощник `host` (`None`) или копии `slot`.
+    pub fn host_at(&self, slot: Option<usize>) -> Option<&dyn Host> {
+        match slot {
+            None => self.host.as_deref(),
+            Some(slot) => self.copies.get(slot).map(|host| &**host),
+        }
+    }
+
     /// Помощник: код выхода игры, вышедшей самой.
     pub fn exit_code(&self) -> Option<u32> {
-        self.host.as_ref().and_then(|host| host.exit_code())
+        self.host_at(None).and_then(|host| host.exit_code())
     }
 
     /// Помощник закончил работу.
     pub fn host_closed(&self) -> bool {
-        self.host.as_ref().is_some_and(|host| host.closed())
+        self.host_at(None).is_some_and(|host| host.closed())
     }
 }
 
@@ -639,6 +653,7 @@ impl GameRender {
         let pending_before = self.pending_flag();
         let mut active = Active::new(pending_before, pending_before);
         let result = job(&mut active);
+        self.stop_copies(&mut active, true);
         if active.host.is_some() {
             self.stop_host(&mut active, true);
         }
@@ -782,14 +797,70 @@ impl GameRender {
         host.start(request)
     }
 
+    /// Ещё одна копия игры (рендер несколькими копиями): свой помощник, а mute у копий общий —
+    /// заглушённые до помощника сессии свои, и сам он mute не снимает: его игра закрылась бы со
+    /// сбросом, пока другие ещё играют. Сброс — один, после всех копий ([`Self::stop_copies`]).
+    /// Не запустилась — помощник остаётся в списке, его остановит `stop_copies`. Ответ — PID.
+    pub fn start_copy(
+        &self,
+        active: &mut Active,
+        request: &StartRequest,
+    ) -> Result<u32, DemoError> {
+        active.unmute_all = true;
+        let request = StartRequest {
+            unmute_all: true,
+            reset_command_line: String::new(),
+            ..request.clone()
+        };
+        let mut host = (self.ports.host_factory)();
+        let started = host.start(&request);
+        active.copies.push(host);
+        started
+    }
+
+    /// Закрыть все копии (заглушёнными, без сброса). `reset` (конец рендера) — и снять mute одним
+    /// беззвучным запуском `after_copies`, если он за нами и Steam готов; без `reset` этот запуск
+    /// остаётся ждать.
+    pub fn stop_copies(&self, active: &mut Active, reset: bool) {
+        for mut host in std::mem::take(&mut active.copies) {
+            host.stop(false);
+            let events = host.events();
+            self.absorb(active, &events);
+            if host.pending() == Some(true) {
+                self.mark_muted(active, true);
+            }
+        }
+        if !reset {
+            return;
+        }
+        let Some(request) = active.after_copies.take() else {
+            return;
+        };
+        if !active.muted || self.steam_code().is_some() {
+            return;
+        }
+        if let Err(error) = self.start_host(active, &request, true) {
+            self.warn(&format!(
+                "[demo] {}: сброс mute после копий не удался: {}",
+                self.spec.label, error.message
+            ));
+        }
+        self.stop_host(active, true);
+    }
+
     /// События помощника с прошлого вызова: звук учитывается здесь (`watchAudio`), остальное
     /// (`Foreign`, `Exited`…) — адаптеру.
     pub fn poll(&self, active: &mut Active) -> Vec<HostEvent> {
-        let events = active
-            .host
-            .as_mut()
-            .map(|host| host.events())
-            .unwrap_or_default();
+        self.poll_at(active, None)
+    }
+
+    /// [`Self::poll`] помощника `host` (`None`) или копии `slot`.
+    pub fn poll_at(&self, active: &mut Active, slot: Option<usize>) -> Vec<HostEvent> {
+        let host = match slot {
+            None => active.host.as_mut(),
+            Some(slot) => active.copies.get_mut(slot),
+        };
+        let events = host.map(|host| host.events()).unwrap_or_default();
         self.absorb(active, &events);
         events
     }
@@ -815,6 +886,8 @@ impl GameRender {
     /// или падение до появления звука, а Windows помнит mute прошлой пачки или сбоя) ничего не
     /// снимает.
     pub fn stop_host(&self, active: &mut Active, reset: bool) {
+        // Сброс mute этой игры не должен идти, пока живы копии.
+        self.stop_copies(active, false);
         let Some(mut host) = active.host.take() else {
             return;
         };

@@ -300,6 +300,7 @@ fn keyhud_ass_like_049() {
                 .map(|c| Cut {
                     from: num(&c["from"]),
                     to: num(&c["to"]),
+                    keep: 0.0,
                 })
                 .collect(),
         };
@@ -871,10 +872,12 @@ impl Scenario {
             hud: ask["hud"] != false,
             own_config: true,
             own_hud: ask["ownHud"] != false,
+            music: true,
             job_dir: &self.job_dir,
             ffmpeg: &ffmpeg,
             cancel,
             on_progress: progress,
+            direct: None,
         })
     }
 

@@ -16,6 +16,7 @@ use gpui::{
     canvas, div, prelude::*, px, relative,
 };
 use hlsr_ui::controllers::demo_player::Player;
+use hlsr_ui::controllers::demo_tool::marker_shown;
 use serde_json::Value;
 
 /// Место `position` на шкале `bounds` (CSS px): x от левого края и ширина.
@@ -86,7 +87,8 @@ impl DemoPlayer {
                 .bg(accent.opacity(0.22))
                 .shadow(vec![ring(zoom, 1., accent.opacity(0.55))])
         });
-        let markers = p.markers.iter().map(|marker| {
+        let shown = p.markers.iter().filter(|marker| marker_shown(marker));
+        let markers = shown.map(|marker| {
             let kind = marker
                 .get("type")
                 .and_then(Value::as_str)

@@ -2,8 +2,8 @@
 //! (`SupportThanksModal.vue`). Без UI.
 //!
 //! Ответ `public-sponsors-get` бывает двух видов (`shared/sponsor-sections.js`):
-//! - новый сервер (`version: 2`): `{links, active, donors, past}` — три раздела окна и адрес
-//!   бота для кнопок «Подписка» и «Донат»;
+//! - новый сервер (`version: 2`): `{links, active, donors, past}` — окно показывает только
+//!   донаты (`active` и `past` убраны решением владельца 06.12) и адрес бота для кнопки «Донат»;
 //! - старый сервер на PHP (`version: 1`): `{sponsors}` — окно как в 0.4.7: «царь горы» (трон,
 //!   пьедестал, сетка из шести дорожек), суммы в рублях (полная — в подсказке, от миллиона —
 //!   сокращённая), буква-заглушка под аватаром.
@@ -20,10 +20,12 @@ use chrono::TimeZone;
 use hlsr_core::language::Language;
 use serde_json::{Value, json};
 
-/// Разделы окна по порядку (`SECTIONS`).
-pub const SECTIONS: [&str; 3] = ["active", "donors", "past"];
-/// Кнопки оплаты (`PAY_KEYS`): обе ведут в бота.
-pub const PAY_KEYS: [&str; 2] = ["subscribe", "donate"];
+/// Разделы окна по порядку (`SECTIONS`). «Активные подписчики» и «Поддерживали раньше» убраны
+/// (решение владельца 06.12): сервер их ещё присылает, окно их не показывает.
+pub const SECTIONS: [&str; 1] = ["donors"];
+/// Кнопки оплаты (`PAY_KEYS`): ведут в бота. Подписки в окне больше нет (решение владельца
+/// 06.12): донат от 1000 ₽ даёт рамку и значок поддержки навсегда.
+pub const PAY_KEYS: [&str; 1] = ["donate"];
 
 /// Что показывает окно.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +219,7 @@ impl SponsorsState {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// `sectionsOf(result)` нового окна: `active`, `donors`, `past` без пустых.
+    /// `sectionsOf(result)` нового окна: разделы [`SECTIONS`] без пустых.
     pub fn sections(&self, lang: Language, tr: &Tr) -> Vec<Section> {
         let v2 = self
             .result()
@@ -474,6 +476,10 @@ pub struct ThanksNotice {
     pub until: Option<i64>,
     /// Строка про дизайнерский ник и подсветку.
     pub styles: bool,
+    /// Теперь есть рамка поддержки (подписка или донаты от 1000 ₽): строка и переключатель.
+    pub frame: bool,
+    /// Рамка выключена (`details.hideSupporterFrame`).
+    pub frame_hidden: bool,
 }
 
 impl ThanksNotice {
@@ -491,6 +497,8 @@ impl ThanksNotice {
             kind: kind.to_owned(),
             until,
             styles: prop(notice, "styles") == Some(&Value::Bool(true)),
+            frame: prop(notice, "frame") == Some(&Value::Bool(true)),
+            frame_hidden: prop(notice, "frameHidden") == Some(&Value::Bool(true)),
         })
     }
 
@@ -525,6 +533,9 @@ impl ThanksNotice {
         let mut lines = vec![tr("#L_THANKS_TEXT", &[])];
         if self.styles {
             lines.push(tr("#L_THANKS_STYLES", &[]));
+        }
+        if self.frame {
+            lines.push(tr("#L_THANKS_FRAME", &[]));
         }
         let until = self.until_in(tz);
         if !until.is_empty() {
@@ -573,6 +584,8 @@ mod tests {
                  "since": "", "link": {"mode": "url", "url": "https://example.com/x?y"}},
                 {"profile": null, "name": "Two", "amount": 500, "note": "", "since": "",
                  "link": {"mode": "none"}},
+                {"profile": card("Kanoyo", true), "name": "", "amount": 100, "note": "", "since": "",
+                 "link": {"mode": "profile", "steamId64": "76561199155902676"}},
             ],
             "past": []})
     }
@@ -620,7 +633,8 @@ mod tests {
     fn pay_buttons_need_the_bot_address() {
         let mut state = SponsorsState::new();
         state.answer(Some(v2()));
-        assert_eq!(state.support_keys(), ["subscribe", "donate"]);
+        assert_eq!(state.support_keys(), ["donate"]);
+        assert_eq!(state.support("subscribe"), None);
         assert_eq!(
             state.support("donate"),
             Some(Action::Invoke("support-open", vec![json!("donate")]))
@@ -638,11 +652,16 @@ mod tests {
         let mut state = SponsorsState::new();
         state.answer(Some(v2()));
         let sections = state.sections(Language::En, &en());
+        // Подписчиков (`active`) сервер прислал, но окно показывает только донаты.
         assert_eq!(
             sections.iter().map(|s| s.key).collect::<Vec<_>>(),
-            ["active", "donors"]
+            ["donors"]
         );
-        let active = &sections[0].entries;
+        // Запись с профилем и скрытый ник — разбор записи общий для всех разделов.
+        let raw = v2();
+        let active: Vec<Entry> = (0..2)
+            .map(|i| entry_view("active", i, &raw["active"][i], Language::En, &en()))
+            .collect();
         // Имя — ник профиля; со ссылкой на профиль — подсказка и клик.
         assert_eq!(active[0].name, "Kanoyo");
         assert!(active[0].subscriber && active[0].link && !active[0].anonymous);
@@ -662,7 +681,7 @@ mod tests {
             ("", "?")
         );
         assert_eq!(active[1].frame_css, "border: 2px solid red");
-        let donors = &sections[1].entries;
+        let donors = &sections[0].entries;
         assert_eq!((donors[0].tier, donors[1].tier), ("king", "podium"));
         assert_eq!(donors[0].name, "Большой");
         assert_eq!(donors[0].amount, "1.5m ₽");
@@ -697,10 +716,11 @@ mod tests {
         let mut state = SponsorsState::new();
         state.answer(Some(v2()));
         assert_eq!(
-            state.activate("active", 0),
+            state.activate("donors", 2),
             Some(Action::Profile("76561199155902676".into()))
         );
-        assert_eq!(state.activate("active", 1), None);
+        // Раздела подписчиков в окне нет: его записи не открываются.
+        assert_eq!(state.activate("active", 0), None);
         assert_eq!(
             state.activate("donors", 0),
             Some(Action::Invoke(
@@ -820,6 +840,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(donation.lines_in(Language::En, &utc).len(), 1);
+        assert!(!donation.frame && !donation.frame_hidden);
+        // Донат от 1000 ₽: строка про рамку поддержки, рамка выключена.
+        let lifetime = ThanksNotice::from_event(&json!({"id": "10", "kind": "donation",
+            "styles": true, "frame": true, "frameHidden": true}))
+        .unwrap();
+        assert!(lifetime.frame && lifetime.frame_hidden);
+        let lines = lifetime.lines_in(Language::Ru, &utc);
+        assert_eq!(
+            lines.last(),
+            Some(&crate::tr(Language::Ru, "#L_THANKS_FRAME", &[]))
+        );
+        assert_eq!(lines.len(), 3);
         // Дробный или огромный `until` — без даты.
         let odd =
             ThanksNotice::from_event(&json!({"id": "9", "kind": "subscription", "until": 1.5}))

@@ -93,7 +93,8 @@ fn routes(base: &str) -> Value {
         "POST /v2/runner/sync": [{"json": {"profile": profile(json!({})), "moderation": {
             "ban": null, "mute": null, "notices": [{"id": 6, "action": "reset-nick", "reason": "",
                 "createdAt": "2026-10-09T09:00:00Z", "expiresAt": null}]},
-            "supportThanks": [{"id": "p-1", "kind": "subscription", "until": 1767225600}]}}],
+            "supportThanks": [{"id": "p-1", "kind": "subscription", "until": 1767225600,
+                "frame": true}]}}],
         "POST /v2/runner/session/start": [{"json": {"profile":
             profile(json!({"presence": {"online": true, "gameId": "hl1-won"}}))}}],
         "POST /v2/runner/session/end": [{"json": {}}],
@@ -301,8 +302,21 @@ async fn start_login_game_logout_close() {
     run.drain().await;
     // `beginLogin` → ожидание; `accept` синхронизации: модерация, «Спасибо» (уведомление и
     // событие окна), затем снимок; вход.
+    let mut events = Vec::new();
+    while let Some(event) = run.events.try_recv() {
+        events.push(event);
+    }
+    // Рамка поддержки: ключ от сервера доходит до окна, frameHidden сервер не прислал — его нет.
+    let thanks = events
+        .iter()
+        .find(|e| e.channel == channels::SUPPORT_THANKS);
     assert_eq!(
-        run.channels(),
+        thanks.unwrap().payload,
+        json!({"id": "p-1", "kind": "subscription", "until": 1767225600,
+            "styles": false, "frame": true})
+    );
+    assert_eq!(
+        events.iter().map(|e| e.channel).collect::<Vec<_>>(),
         [
             channels::RUNNER_PROFILE_STATE,
             channels::NOTIFICATIONS_CHANGED,

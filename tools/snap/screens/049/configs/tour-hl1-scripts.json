@@ -1,6 +1,6 @@
 {
   "id": "configs/tour-hl1-scripts",
-  "state": "Обучение HL1 по «?», шаг 8 из 10: «Скрипты» в списке слева (только у HL1)",
+  "state": "Обучение HL1 по «?», шаг 8 из 9: «Скрипты» в списке слева (только у HL1)",
   "base": "configs/_kb",
   "steps": [
     {"click": {"css": ".launcher-topbar__tab:nth-child(3)", "view": "topbar-tab-configs"}},

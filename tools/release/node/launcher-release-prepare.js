@@ -16,7 +16,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-const { signing, launcherChannel, endpoints } = require("./lib/frozen");
+const { signing, launcherChannel } = require("./lib/frozen");
+const endpoints = require("./lib/release-endpoints");
 const common = require("./lib/release-common");
 const launcherChangelog = require("./lib/launcher-changelog");
 const launcherChunks = require("./lib/launcher-chunks");
@@ -320,8 +321,9 @@ function main() {
       "Зеркало hlsr.pro (выкладка вне репозитория): --plan " +
       `${path.relative(REPO_ROOT, path.join(outDir, "publish-plan.json"))} ` +
       `[--publish --confirm ${profile.confirmToken}]  (только владелец)\n` +
-      "GitHub Release (владелец, вручную): загрузить установщик, latest.yml и launcher-channel.json " +
-      "в HL-HLSR/HLSR-Releases (blockmap не публикуется, Р4).\n"
+      `GitHub (владелец, вручную), репозиторий ${endpoints.LAUNCHER_RELEASES_REPO}: установщик и latest.yml — в выпуск ` +
+      `${endpoints.launcherFor("win32").releaseTag(version)}; их же и launcher-channel.json — в ` +
+      `${endpoints.launcherFor("win32").stableTag} (blockmap не публикуется, Р4).\n`
   );
 
   return 0;

@@ -84,8 +84,10 @@ impl DeliveryApi {
         ))
     }
 
-    /// `game-runs-delete`.
-    pub fn game_runs_delete(&self, id: &Value, name: &Value) -> Value {
+    /// `game-runs-delete`. Третий аргумент — одна из папок записей игры (у HL1 это `dir` из
+    /// `game-demos-list`): с ним удаление идёт только в этой папке; без него имя ищется по
+    /// папкам, как в 0.4.9.
+    pub fn game_runs_delete(&self, id: &Value, name: &Value, dir: &Value) -> Value {
         let Some(location) = self.runs_location(id) else {
             return error_code("NOT_INSTALLED");
         };
@@ -95,15 +97,24 @@ impl DeliveryApi {
         // Не строка — заведомо неверное имя: `deleteItem` ответит PATH_INVALID после проверки
         // каталога, как 0.4.7.
         let name = name.as_str().unwrap_or("/").to_owned();
-        let relative = location
-            .dirs
-            .iter()
-            .find(|dir| {
-                runs_scan::resolve_item(&location.install_path, dir, &name, location.extension)
-                    .is_some()
-            })
-            .cloned()
-            .unwrap_or(location.relative.clone());
+        let relative = if dir.is_null() {
+            location
+                .dirs
+                .iter()
+                .find(|dir| {
+                    runs_scan::resolve_item(&location.install_path, dir, &name, location.extension)
+                        .is_some()
+                })
+                .cloned()
+                .unwrap_or(location.relative.clone())
+        } else {
+            // Принимается только одна из папок записей игры, чужой путь — отказ.
+            let known = |known: &&String| Some(known.as_str()) == dir.as_str();
+            match location.dirs.iter().find(known) {
+                Some(known) => known.clone(),
+                None => return error_code("PATH_INVALID"),
+            }
+        };
         match runs_scan::delete_item(&location.install_path, &relative, &name, location.extension) {
             DeleteResult::Ok { name } => json!({"status": "ok", "name": name}),
             DeleteResult::Error { code } => error_code(code),

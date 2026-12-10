@@ -301,6 +301,7 @@ pub fn loss_cuts(picked: &[Picked], videos: &[f64], scans: &[Option<GoldsrcScan>
             cuts.push(Cut {
                 from: round3(from),
                 to: round3((from + length).min(item.end)),
+                keep: 0.0,
             });
         }
     }

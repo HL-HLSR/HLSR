@@ -18,9 +18,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use support::diagnostics::{StubContext, StubDns, Tokens, body_bytes, merge, rows};
 use support::http::{self, RequestLog};
-use support::{Mismatches, fixture, items, str_of};
+use support::{Mismatches, fixture_moved, items, str_of};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 /// Адрес `https://хост/путь` → `http://<сервер>/<хост>/путь`: так Node переписывает адрес в сверке.
 struct Rewriting {
@@ -152,9 +152,12 @@ async fn the_real_request_matches_the_reference() {
             })
             .collect();
         requests.sort_by(|a, b| str_of(&a[1]).cmp(str_of(&b[1])));
+        // Эталон отсортирован по прежним адресам: после переезда выпусков порядок другой.
+        let mut expected: Vec<Value> = items(&case["requests"]).clone();
+        expected.sort_by(|a, b| str_of(&a[1]).cmp(str_of(&b[1])));
         mismatches.check(
             &Value::Array(requests),
-            &case["requests"],
+            &Value::Array(expected),
             format!("{id}: журнал сервера"),
         );
     }

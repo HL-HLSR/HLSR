@@ -146,11 +146,11 @@ fn ghosting_opens_on_its_look_and_lists_its_sections() {
     let rig = rig(&scene("game-settings-launch"));
     let view = rig.mount();
     let ids: Vec<&str> = view.tabs.iter().map(|tab| tab.id).collect();
-    // 0.4.9: первым — внешний вид игры, «Клавиатура» — обычный раздел, «Демо» есть и у Ghosting.
+    // 0.4.9: первым — внешний вид игры, «Клавиатура» — обычный раздел; «Демо» теперь своя вкладка.
     assert_eq!(
         ids,
         [
-            "personal", "configs", "keyboard", "launch", "demos", "ghosts", "version"
+            "personal", "configs", "keyboard", "launch", "ghosts", "version"
         ]
     );
     assert_eq!(view.active_id, "personal");

@@ -252,6 +252,9 @@ pub struct SettingsView {
     pub account_message: String,
     /// Группа «Подсветка ника и рамка» (заготовки и Telegram).
     pub style_group: bool,
+    /// Переключатель рамки поддержки (`hideSupporterFrame`): только когда у профиля есть значок
+    /// поддержки (подписка или донаты от 1000 ₽).
+    pub support_frame: Option<PrivacyRow>,
     pub telegram: TelegramView,
     pub discord: DiscordView,
 }
@@ -915,6 +918,20 @@ impl SettingsState {
             || prop(&self.perks, "styles") == Some(&Value::Bool(true))
             || truthy(prop(&self.perks, "subscriber"))
             || linked(&self.telegram)
+            || self.subscriber_badge
+    }
+
+    /// Строка переключателя «показывать …» флага `flag` из details.
+    fn privacy_row(&self, flag: &'static str, label: &str, hint: &str, tr: &Tr) -> PrivacyRow {
+        let error = self.privacy_error.as_deref() == Some(flag);
+        PrivacyRow {
+            flag,
+            label: tr(label, &[]),
+            hint: tr(if error { "#L_RUNNER_FORM_ERROR" } else { hint }, &[]),
+            error,
+            on: !self.hidden(flag),
+            disabled: self.privacy_pending.iter().any(|(known, _)| known == flag),
+        }
     }
 
     fn telegram_view(&self, lang: Language, wall: &WallClock, tr: &Tr) -> TelegramView {
@@ -1320,21 +1337,7 @@ impl SettingsState {
             show_id: !self.hide_steam_id,
             privacy: PRIVACY
                 .iter()
-                .map(|(flag, label, hint)| {
-                    let error = self.privacy_error.as_deref() == Some(*flag);
-                    PrivacyRow {
-                        flag,
-                        label: t(label),
-                        hint: if error {
-                            t("#L_RUNNER_FORM_ERROR")
-                        } else {
-                            t(hint)
-                        },
-                        error,
-                        on: !self.hidden(flag),
-                        disabled: self.privacy_pending.iter().any(|(known, _)| known == flag),
-                    }
-                })
+                .map(|(flag, label, hint)| self.privacy_row(flag, label, hint, tr))
                 .collect(),
             status: self.form.status.clone(),
             status_muted: self.mute.is_some(),
@@ -1375,6 +1378,14 @@ impl SettingsState {
             countdown: self.countdown as i32,
             account_message: self.account_message.map_or(String::new(), t),
             style_group: self.style_group(),
+            support_frame: self.subscriber_badge.then(|| {
+                self.privacy_row(
+                    "hideSupporterFrame",
+                    "#L_RUNNER_SUPPORT_FRAME",
+                    "#L_RUNNER_SUPPORT_FRAME_HINT",
+                    tr,
+                )
+            }),
             telegram: self.telegram_view(lang, wall, tr),
             discord: self.discord_view(lang, wall, tr),
         }

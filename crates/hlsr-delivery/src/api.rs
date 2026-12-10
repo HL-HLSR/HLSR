@@ -1721,7 +1721,7 @@ impl DeliveryApi {
             "open-external-link" => self.open_external_link(a.get(0)),
             "hl1-guide-open-link" => self.hl1_guide_open_link(a.get(0)),
             "game-runs-list" => self.game_runs_list(a.get(0)),
-            "game-runs-delete" => self.game_runs_delete(a.get(0), a.get(1)),
+            "game-runs-delete" => self.game_runs_delete(a.get(0), a.get(1), a.get(2)),
             "game-runs-open-folder" => self.game_runs_open_folder(a.get(0)).await,
             "game-runs-reveal" => self.game_runs_reveal(a.get(0), a.get(1)),
             "game-config-info" => self.game_config_info(a.get(0), a.get(1)),

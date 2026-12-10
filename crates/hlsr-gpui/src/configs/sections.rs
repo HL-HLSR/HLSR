@@ -8,7 +8,6 @@
 //! [`GameScripts`] (G7). Их конструктор — `X::new(&SectionHost, cx)`.
 
 use super::cfg_editor::GameConfigEditor;
-use super::demos::{GameDemosView, engine_of};
 use super::footer::footer;
 use super::keyboard::GameKeyboard;
 use super::launch::{args_style, launch};
@@ -66,7 +65,6 @@ pub struct GameSettings {
     configs: Entity<GameConfigEditor>,
     keyboard: Entity<GameKeyboard>,
     scripts: Entity<GameScripts>,
-    demos: Entity<GameDemosView>,
     ghosts: Entity<GameGhostsView>,
     scrolls: HashMap<&'static str, Scroll>,
     nav_scroll: Scroll,
@@ -145,7 +143,8 @@ impl GameSettings {
             language,
             page: page.clone(),
         };
-        let goldsrc = engine_of(&game.id) == hlsr_ui::controllers::game_demos::Engine::GoldSrc;
+        let goldsrc = hlsr_ui::controllers::game_settings::draft::GOLDSRC_GAME_IDS
+            .contains(&game.id.as_str());
         let args = cx.new(|cx| {
             TextInput::new(window, cx)
                 .style(args_style)
@@ -179,12 +178,7 @@ impl GameSettings {
                 }
             }),
         ];
-        let demos =
-            cx.new(|cx| GameDemosView::new(services, &game.id, engine_of(&game.id), language, cx));
         let active = session.active_section();
-        if active == "demos" {
-            demos.update(cx, |demos, cx| demos.load(cx));
-        }
         let ghosts = {
             let settings = cx.weak_entity();
             cx.new(|_| GameGhostsView::new(session.clone(), settings, language))
@@ -194,7 +188,6 @@ impl GameSettings {
             configs: cx.new(|cx| GameConfigEditor::new(&host, cx)),
             keyboard: cx.new(|cx| GameKeyboard::new(&host, cx)),
             scripts: cx.new(|cx| GameScripts::new(&host, cx)),
-            demos,
             ghosts,
             host,
             page,
@@ -233,7 +226,7 @@ impl GameSettings {
 
     /// Сессия сообщила о переменах: события — странице, вид — заново; закэшированные разделы
     /// перерисовываются только при смене данных сессии (чистое переключение вкладки и свайп их
-    /// не трогают; «Персонализация» и «Демо» сессию не читают).
+    /// не трогают; «Персонализация» сессию не читает).
     fn sync(&mut self, cx: &mut Context<Self>) {
         let data_rev = self.host.session.data_revision();
         if data_rev != self.seen_data_rev {
@@ -341,35 +334,18 @@ impl GameSettings {
         self.host.session.remove_imported_cfg();
     }
 
-    /// `watch activeSection`: «Демо» читает список при каждом открытии; «Персонализация» и
-    /// остальные разделы пишут файл игрока каждая сама — сторона, куда перешли, перечитывает
-    /// его, если в ней нет правок.
+    /// `watch activeSection`: «Персонализация» и остальные разделы пишут файл игрока каждая
+    /// сама — сторона, куда перешли, перечитывает его, если в ней нет правок.
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.host.session.active_section();
         let previous = self.seen.replace(active);
         if previous == Some(active) {
             return;
         }
-        cx.defer_in(window, move |this, _, cx| {
+        cx.defer_in(window, move |_, _, cx| {
             // Все фоновые перечитывания после смены вкладки ждём до конца 350-мс свайпа, чтобы
             // ответы IPC не перерисовывали кэшированные разделы посреди анимации перехода.
             let after_swipe = std::time::Duration::from_millis(380);
-            if active == "demos" {
-                if previous.is_none() || !this.demos.read(cx).has_loaded() {
-                    this.demos.update(cx, |demos, cx| demos.load(cx));
-                } else {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(after_swipe).await;
-                        this.update(cx, |this, cx| {
-                            if this.host.session.active_section() == "demos" {
-                                this.demos.update(cx, |demos, cx| demos.load(cx));
-                            }
-                        })
-                        .ok();
-                    })
-                    .detach();
-                }
-            }
             if previous.is_some() {
                 if active == "personal" {
                     cx.spawn(async move |this, cx| {
@@ -461,7 +437,6 @@ struct Bodies {
     configs: AnyView,
     keyboard: AnyView,
     scripts: AnyView,
-    demos: AnyView,
     ghosts: AnyView,
     scrolls: HashMap<&'static str, Scroll>,
     language: Language,
@@ -530,8 +505,6 @@ impl Bodies {
                 ),
             ),
             // Свою прокрутку ведёт сам: место — вся ячейка.
-            "demos" => self.section(&self.demos),
-            // Свою прокрутку ведёт сам: место — вся ячейка.
             "ghosts" => self.section(&self.ghosts),
             "version" => body(id, &scroll, version(&self.view, &t, theme)),
             _ => div().into_any_element(),
@@ -569,7 +542,6 @@ impl Render for GameSettings {
             configs: self.configs.clone().into(),
             keyboard: self.keyboard.clone().into(),
             scripts: self.scripts.clone().into(),
-            demos: self.demos.clone().into(),
             scrolls: self.scrolls.clone(),
             ghosts: self.ghosts.clone().into(),
             language,
@@ -715,60 +687,6 @@ mod tests {
         assert!(renders(keyboard) > drawn, "сессия дошла до раздела");
     }
 
-    /// Раздел «Демо» закэширован со своей прокруткой: кадр окна настроек его не рисует, его данные
-    /// (список заново) — рисуют.
-    #[gpui::test]
-    fn demos_section_is_cached_and_redraws_on_its_data(cx: &mut TestAppContext) {
-        let (settings, cx) = open(cx, "demos");
-        let (demos, session) = settings.read_with(cx, |settings, _| {
-            (settings.demos.clone(), settings.session().clone())
-        });
-        assert_eq!(session.active_section(), "demos");
-        let id = demos.entity_id();
-        let drawn = renders(id);
-        assert!(drawn > 0, "раздел нарисован");
-
-        settings.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        assert_eq!(renders(id), drawn, "кадр окна — повтор раздела");
-
-        demos.update(cx, |demos, cx| demos.load(cx));
-        cx.run_until_parked();
-        assert!(renders(id) > drawn, "свои данные — заново");
-    }
-
-    #[gpui::test]
-    fn swipe_demos_to_keyboard_keeps_both_sections_cached(cx: &mut TestAppContext) {
-        let (settings, cx) = open(cx, "demos");
-        let (demos, keyboard, session) = settings.read_with(cx, |s, _| {
-            (
-                s.demos.entity_id(),
-                s.keyboard.entity_id(),
-                s.session().clone(),
-            )
-        });
-        session.select_section("keyboard");
-        settings.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        let mut d_frames = Vec::new();
-        let mut k_frames = Vec::new();
-        for _ in 0..15 {
-            frame_after(cx, 16);
-            d_frames.push(renders(demos));
-            k_frames.push(renders(keyboard));
-        }
-        assert_eq!(
-            d_frames[2],
-            *d_frames.last().unwrap(),
-            "demos должен быть из кэша"
-        );
-        assert_eq!(
-            k_frames[2],
-            *k_frames.last().unwrap(),
-            "keyboard должен быть из кэша"
-        );
-    }
-
     struct CachedPanel {
         settings: Option<Entity<GameSettings>>,
     }
@@ -834,7 +752,7 @@ mod tests {
         panel.update_in(cx, |panel, window, cx| {
             let page = WeakEntity::new_invalid();
             panel.settings = Some(cx.new(|cx| {
-                GameSettings::new(&services, &game, "demos", Language::Ru, page, window, cx)
+                GameSettings::new(&services, &game, "keyboard", Language::Ru, page, window, cx)
             }));
             cx.notify();
         });
@@ -842,12 +760,11 @@ mod tests {
             frame_after(cx, 200);
         }
         let settings = panel.read_with(cx, |panel, _| panel.settings.clone().expect("окно"));
-        let (kb, cfg_e, scr, demos, session) = settings.read_with(cx, |s, _| {
+        let (kb, cfg_e, scr, session) = settings.read_with(cx, |s, _| {
             (
                 s.keyboard.entity_id(),
                 s.configs.entity_id(),
                 s.scripts.entity_id(),
-                s.demos.entity_id(),
                 s.session().clone(),
             )
         });
@@ -862,10 +779,9 @@ mod tests {
             frame_after(cx, 16);
         }
         for (name, target, a, b) in [
-            ("demos->keyboard", "keyboard", demos, kb),
             ("keyboard->scripts", "scripts", kb, scr),
             ("scripts->configs", "configs", scr, cfg_e),
-            ("configs->demos", "demos", cfg_e, demos),
+            ("configs->keyboard", "keyboard", cfg_e, kb),
         ] {
             session.select_section(target);
             settings.update(cx, |_, cx| cx.notify());

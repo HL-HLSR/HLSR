@@ -42,9 +42,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use support::{Mismatches, fixture, items, str_of};
+use support::{Mismatches, fixture_moved, items, str_of};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("update-manager-win.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("update-manager-win.json"));
 
 type Records = Arc<Mutex<Vec<Value>>>;
 

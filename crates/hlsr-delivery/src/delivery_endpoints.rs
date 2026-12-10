@@ -14,11 +14,14 @@ pub const BXT_HOST: &str = "bxt.rs";
 
 pub const PRIMARY_BASE: &str = "https://hlsr.pro/downloads";
 
-pub const LAUNCHER_RELEASES_REPO: &str = "HL-HLSR/HLSR-Releases";
+/// Выпуски лаунчера лежат в репозитории исходников (решение владельца, 10.12.2026). До
+/// версии-моста они шли в HL-HLSR/HLSR-Releases: он остаётся архивом, из него обновляются
+/// лаунчеры старше моста.
+pub const LAUNCHER_RELEASES_REPO: &str = "HL-HLSR/HLSR";
 pub const GAME_RELEASES_REPO: &str = "HL-HLSR/Ghosting-Renewed-Releases";
 pub const RELEASES_REPO: &str = LAUNCHER_RELEASES_REPO;
 
-pub const GITHUB_RELEASE_BASE: &str = "https://github.com/HL-HLSR/HLSR-Releases/releases";
+pub const GITHUB_RELEASE_BASE: &str = "https://github.com/HL-HLSR/HLSR/releases";
 pub const GAME_GITHUB_RELEASE_BASE: &str =
     "https://github.com/HL-HLSR/Ghosting-Renewed-Releases/releases";
 
@@ -32,8 +35,9 @@ pub fn fits_github_asset(size: f64) -> bool {
 }
 
 /// Windows и Linux публикуются одинаково: подписанный `launcher-channel.json`,
-/// установщик и `latest.yml` / `latest-linux.yml`. Каталоги и теги разные (`v*` и
-/// `linux-v*`), поэтому каналы не пересекаются.
+/// установщик и `latest.yml` / `latest-linux.yml`. У версии один выпуск GitHub `v<версия>` с
+/// установщиками обеих ОС, а каналы лежат в служебных выпусках `win-stable` и `linux-stable`
+/// (имя `launcher-channel.json` у ОС одно), поэтому не пересекаются.
 pub const LAUNCHER_CHUNKS_BASE: &str = "https://hlsr.pro/downloads/launcher/chunks";
 
 const CHANNEL_FILE: &str = "launcher-channel.json";
@@ -47,23 +51,20 @@ pub struct LauncherEndpoints {
     pub channel_urls: [String; 2],
     pub latest_yml_urls: [String; 2],
     pub feed_urls: [String; 2],
-    tag_prefix: &'static str,
 }
 
 /// `launcherFor(platform)`: любая ОС, кроме Linux, — Windows.
 pub fn launcher_for(platform: Platform) -> LauncherEndpoints {
-    let (primary_base, fallback_base, latest_yml, tag_prefix) = match platform {
+    let (primary_base, fallback_base, latest_yml) = match platform {
         Platform::Linux => (
             "https://hlsr.pro/downloads/launcher/linux/stable",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/download/linux-stable",
+            "https://github.com/HL-HLSR/HLSR/releases/download/linux-stable",
             "latest-linux.yml",
-            "linux-v",
         ),
         Platform::Win32 => (
             "https://hlsr.pro/downloads/launcher/stable",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/latest/download",
+            "https://github.com/HL-HLSR/HLSR/releases/download/win-stable",
             "latest.yml",
-            "v",
         ),
     };
     LauncherEndpoints {
@@ -79,7 +80,6 @@ pub fn launcher_for(platform: Platform) -> LauncherEndpoints {
             format!("{fallback_base}/{latest_yml}"),
         ],
         feed_urls: [primary_base.to_owned(), fallback_base.to_owned()],
-        tag_prefix,
     }
 }
 
@@ -93,16 +93,13 @@ impl LauncherEndpoints {
     pub fn installer_urls(&self, version: &str, installer_name: &str) -> [String; 2] {
         [
             format!("{}/{installer_name}", self.primary_base),
-            format!(
-                "{GITHUB_RELEASE_BASE}/download/{}{version}/{installer_name}",
-                self.tag_prefix
-            ),
+            format!("{GITHUB_RELEASE_BASE}/download/v{version}/{installer_name}"),
         ]
     }
 
-    /// `releaseTag(version)`: `v0.4.7` или `linux-v0.4.7`.
+    /// `releaseTag(version)`: `v0.5.7`, один выпуск на версию для обеих ОС.
     pub fn release_tag(&self, version: &str) -> String {
-        format!("{}{version}", self.tag_prefix)
+        format!("v{version}")
     }
 
     /// Обновление чанками: манифест версии лежит рядом с установщиком, куски — в общем

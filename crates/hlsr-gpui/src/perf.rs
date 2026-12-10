@@ -162,16 +162,6 @@ fn settings<'a>(
     (settings, cx)
 }
 
-fn demos(n: usize) -> Value {
-    let items: Vec<Value> = (0..n)
-        .map(|i| {
-            json!({"dir": "valve", "name": format!("run_{i:05}_segment_long_name.dem"),
-                   "size": 1_048_576 + i * 977, "mtimeMs": 1_790_000_000_000u64 + i as u64 * 60_000})
-        })
-        .collect();
-    json!({"status": "ok", "demos": items})
-}
-
 fn runs(n: usize) -> Value {
     let items: Vec<Value> = (0..n)
         .map(|i| {
@@ -187,26 +177,6 @@ fn runs(n: usize) -> Value {
 fn body_point(cx: &mut VisualTestContext) -> Point<Pixels> {
     let size = cx.update(|window, _| window.viewport_size());
     point(size.width * 0.65, size.height * 0.55)
-}
-
-#[gpui::test]
-#[ignore]
-fn demos_list(cx: &mut TestAppContext) {
-    let n = list_len();
-    let (_, cx) = settings(cx, "demos", &[("game-demos-list", demos(n))]);
-    let at = body_point(cx);
-    report(&format!("демо {n}: покой"), &frames(cx, 30));
-    report(&format!("демо {n}: прокрутка"), &scroll(cx, at, 8));
-    let size = cx.update(|window, _| window.viewport_size());
-    report(
-        &format!("демо {n}: мышь по списку"),
-        &sweep(
-            cx,
-            point(size.width * 0.6, size.height * 0.2),
-            point(size.width * 0.6, size.height * 0.9),
-            40,
-        ),
-    );
 }
 
 #[gpui::test]

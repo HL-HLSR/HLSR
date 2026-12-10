@@ -197,3 +197,34 @@ test("лента QA: только loopback-имена без подкатало�
   assert.match((await get(`${broken}/latest.yml`)).body.toString(), /# broken/);
   assert.equal((await get(`${broken}/launcher-channel.json`)).status, 404);
 });
+
+test("адреса выпусков: HL-HLSR/HLSR, один выпуск на версию, каналы в служебных выпусках", () => {
+  const endpoints = require("../lib/release-endpoints");
+  assert.equal(endpoints.LAUNCHER_RELEASES_REPO, "HL-HLSR/HLSR");
+  assert.equal(endpoints.LEGACY_RELEASES_REPO, "HL-HLSR/HLSR-Releases");
+  const cases = [
+    ["win32", "win-stable", "latest.yml", "HLSR-Setup-0.5.7.exe"],
+    ["linux", "linux-stable", "latest-linux.yml", "HLSR-Setup-0.5.7-linux-x86_64.AppImage"],
+  ];
+  for (const [platform, stable, latestYml, installer] of cases) {
+    const feed = endpoints.launcherFor(platform);
+    const old = frozen.endpoints.launcherFor(platform);
+    const fallback = `https://github.com/HL-HLSR/HLSR/releases/download/${stable}`;
+    assert.equal(feed.stableTag, stable);
+    assert.equal(feed.releaseTag("0.5.7"), "v0.5.7");
+    assert.equal(feed.fallbackBase, fallback);
+    assert.deepEqual(feed.channelUrls, [old.channelUrls[0], `${fallback}/launcher-channel.json`]);
+    assert.deepEqual(feed.latestYmlUrls, [old.latestYmlUrls[0], `${fallback}/${latestYml}`]);
+    assert.deepEqual(feed.feedUrls, [old.primaryBase, fallback]);
+    const urls = feed.installerUrls("0.5.7", installer);
+    assert.deepEqual(urls, [
+      old.installerUrls("0.5.7", installer)[0],
+      `https://github.com/HL-HLSR/HLSR/releases/download/v0.5.7/${installer}`,
+    ]);
+    // Обновлялка 0.4.7 проверяет у адресов установщика только хост: новый адрес она примет.
+    for (const url of urls) assert.ok(frozen.launcherChannel.isAllowedUrl(url), url);
+    // Сайт и чанки не переезжали.
+    assert.deepEqual(feed.chunkManifestUrls("m.json"), old.chunkManifestUrls("m.json"));
+    assert.deepEqual(feed.chunkBaseUrls(), old.chunkBaseUrls());
+  }
+});

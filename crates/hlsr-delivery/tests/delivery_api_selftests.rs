@@ -591,6 +591,50 @@ async fn running_game_prevents_run_deletion_and_stopped_game_permits_it() {
     assert!(!install_path.join("ghostingmod/runs/one.run").exists());
 }
 
+/// Вкладка «Демо» называет папку: одноимённая демка в языковой папке остаётся на месте.
+#[tokio::test]
+async fn run_deletion_with_a_folder_touches_only_that_folder() {
+    let (_temp, root) = temp_root();
+    let h = setup(&root);
+    let install_path = install(
+        &root,
+        "hl1-won",
+        &[
+            ("Half-Life/valve_WON/run.dem", "main"),
+            ("Half-Life/valve_WON_russian/run.dem", "russian"),
+        ],
+    );
+    let (main, russian) = (
+        install_path.join("Half-Life/valve_WON/run.dem"),
+        install_path.join("Half-Life/valve_WON_russian/run.dem"),
+    );
+    for dir in [
+        json!("Half-Life"),
+        json!("Half-Life/valve_WON/.."),
+        json!(7),
+    ] {
+        let refused = call(
+            &h.api,
+            "game-runs-delete",
+            json!(["hl1-won", "run.dem", dir]),
+        )
+        .await;
+        assert_eq!(refused, json!({"status": "error", "code": "PATH_INVALID"}));
+    }
+    let args = json!(["hl1-won", "run.dem", "Half-Life/valve_WON"]);
+    let deleted = call(&h.api, "game-runs-delete", args.clone()).await;
+    assert_eq!(deleted, json!({"status": "ok", "name": "run.dem"}));
+    assert!(!main.exists() && russian.exists());
+    // В названной папке файла уже нет: в языковую удаление не уходит.
+    let gone = call(&h.api, "game-runs-delete", args).await;
+    assert_eq!(gone, json!({"status": "error", "code": "FILE_NOT_FOUND"}));
+    assert!(russian.exists());
+    // Без папки — как раньше: первая папка, где имя нашлось.
+    let by_name = call(&h.api, "game-runs-delete", json!(["hl1-won", "run.dem"])).await;
+    assert_eq!(by_name, json!({"status": "ok", "name": "run.dem"}));
+    assert!(!russian.exists());
+}
+
 // ---------------------------------------------------------------- библиотека (AppManager)
 
 #[test]

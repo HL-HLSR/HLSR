@@ -81,7 +81,7 @@ fn plain_object(value: Option<&Value>) -> Option<&Value> {
 
 /// `perks(raw)`: права поддержавшего проект (только свой профиль): `styles` — можно выбрать
 /// заготовку подсветки; `subscriber` — была ли подписка, активна ли и до какого числа. Ключа нет —
-/// права нет.
+/// права нет. `lifetime: true` (только с ним) — значок и рамка поддержки навсегда за донаты.
 fn perks(raw: Option<&Value>) -> Value {
     let Some(raw) = plain_object(raw) else {
         return json!({"styles": false, "subscriber": null});
@@ -89,7 +89,12 @@ fn perks(raw: Option<&Value>) -> Value {
     let subscriber = plain_object(raw.get("subscriber")).map(|sub| {
         json!({"active": sub.get("active") == Some(&Value::Bool(true)), "until": date_value(sub.get("until"))})
     });
-    json!({"styles": raw.get("styles") == Some(&Value::Bool(true)), "subscriber": subscriber})
+    let mut perks =
+        json!({"styles": raw.get("styles") == Some(&Value::Bool(true)), "subscriber": subscriber});
+    if raw.get("lifetime") == Some(&Value::Bool(true)) {
+        perks["lifetime"] = Value::Bool(true);
+    }
+    perks
 }
 
 /// `stylePreset(value)`: номер выбранной заготовки «подсветка ника + рамка» или `null`.
@@ -223,6 +228,10 @@ fn details(source: Option<&Value>) -> Value {
             key.to_owned(),
             json!(field(source, key) == Some(&Value::Bool(true))),
         );
+    }
+    // Рамка поддержки выключена: ключ только со значением true, иначе снимок как в 0.4.9.
+    if field(source, "hideSupporterFrame") == Some(&Value::Bool(true)) {
+        details.insert("hideSupporterFrame".to_owned(), Value::Bool(true));
     }
     let speedrun = field(source, "speedrun").filter(|value| js::truthy(value));
     if speedrun.is_some() && is_run_id(field(speedrun, "id")) {

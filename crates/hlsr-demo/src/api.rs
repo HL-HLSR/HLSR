@@ -117,7 +117,7 @@ const MAX_RENDERED: usize = 500;
 const MAX_TIMELINE_MARKERS: usize = 5000;
 const MAX_ADD_PATHS: usize = 512;
 const MAX_SCANS: usize = 256;
-const SAVED_KEYS: [&str; 11] = [
+const SAVED_KEYS: [&str; 13] = [
     "preset",
     "height",
     "fps",
@@ -129,6 +129,8 @@ const SAVED_KEYS: [&str; 11] = [
     "hud",
     "ownConfig",
     "ownHud",
+    "music",
+    "maxBitrate",
 ];
 const MEDIA_SCHEME: &str = "hlsr-media";
 const MEDIA_HOST: &str = "media";
@@ -139,7 +141,7 @@ pub const FAKE_FLAG: &str = "HLSR_DEMO_FAKE_RENDER";
 pub fn store_defaults() -> Value {
     json!({
         "manual": [],
-        "export": {"preset": "quality", "height": 1080, "fps": 60, "audio": true, "keyhud": false,
+        "export": {"preset": "youtube", "height": 1080, "fps": 60, "audio": true, "keyhud": false,
             "encoder": "auto", "speed": 1},
         "outputDir": null,
     })
@@ -148,7 +150,7 @@ pub fn store_defaults() -> Value {
 // ---------------------------------------------------------------- адаптеры
 
 /// Возможности адаптера (`capabilities`): предел высоты, частоты и включённые флаги
-/// (`keyhud`, `audio`, `integrity`, `hud`, `ownConfig`, `ownHud`).
+/// (`keyhud`, `audio`, `integrity`, `hud`, `ownConfig`, `ownHud`, `music`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Caps {
     pub max_height: u32,
@@ -721,6 +723,17 @@ fn public_timeline(timeline: &Value) -> Value {
 /// `shell.trashItem(path)`: ошибка — текст для журнала.
 pub type Trash = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
 
+/// Путь демки внутри папки игры через `/`. `None` — файл не в ней или лежит не прямо в одной из
+/// папок демо игры (`dirs`): таких `game-demos-list` не показывает (папка рана Ghosting), и окно
+/// не смогло бы их ни упаковать, ни удалить.
+fn game_file(root: &str, dirs: &[String], path: &str) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(root).ok()?;
+    let parts: Vec<_> = rest.iter().map(|part| part.to_string_lossy()).collect();
+    let (_, folder) = parts.split_last()?;
+    let folder = folder.join("/");
+    dirs.contains(&folder).then(|| parts.join("/"))
+}
+
 /// Связи фасада с лаунчером (`options` конструктора `DemoTool`).
 pub struct DemoOptions {
     /// Store `demo-tool.json` (общий с адаптерами: флаги `*UnmutePending`).
@@ -1178,6 +1191,18 @@ impl DemoApi {
     fn inspect(&self, id: &Value) -> Reply {
         let item = self.resolve(id)?;
         let verdict = self.verdict(&item);
+        // Запись из папки игры: окну нужен путь демки внутри этой папки (`dir/name`, как у
+        // `game-demos-list`) — по нему вкладка пакует и удаляет. Полный путь в окно не уходит.
+        let game = (item.entry.source == "game")
+            .then(|| (self.options.games)())
+            .into_iter()
+            .flatten()
+            .find(|game| Some(&game.game_id) == item.entry.game_id.as_ref())
+            .map(|game| {
+                let root = Path::new(&game.install_path);
+                let dirs = hlsr_delivery::demo_archive::demo_sources(game.config, root).0;
+                (game.install_path, dirs)
+            });
         let segments: Vec<Value> = item
             .segments
             .iter()
@@ -1186,6 +1211,12 @@ impl DemoApi {
                 if let Some(fields) = value.as_object_mut() {
                     fields.shift_remove("path");
                     fields.shift_remove("sha256");
+                    let file = game
+                        .as_ref()
+                        .and_then(|(root, dirs)| game_file(root, dirs, &segment.path));
+                    if let Some(file) = file {
+                        fields.insert("file".to_owned(), json!(file));
+                    }
                 }
                 value
             })
@@ -1663,6 +1694,11 @@ impl DemoApi {
                 out[key] = value.clone();
             }
         }
+        // Сохранённое до пресета YouTube: «quality» там — прежнее умолчание, а не выбор игрока.
+        let old = saved.is_some_and(|saved| saved.get("maxBitrate").is_none());
+        if old && out["preset"] == "quality" {
+            out["preset"] = json!("youtube");
+        }
         if planner::normalize_settings(&out, Some(1.0), false).is_ok() {
             out
         } else {
@@ -1751,6 +1787,9 @@ impl DemoApi {
         }
         if !settings.own_hud && !caps.has("ownHud") {
             settings.own_hud = true;
+        }
+        if !settings.music && !caps.has("music") {
+            settings.music = true;
         }
         if settings.audio && !caps.has("audio") {
             settings.audio = false;
@@ -1851,9 +1890,27 @@ impl DemoApi {
             });
         let seconds = settings.range.to - settings.range.from;
         let encoder = self.encoder_guess(&settings.encoder);
+        // Кадры трубой сразу кодирует итоговый кодировщик: после рендера — только перенос.
+        let direct =
+            profile.key == crate::ghosting::PIPE_PROFILE && crate::jobs::direct_fits(&settings);
+        // Такой экспорт на Windows рендерят несколько копий игры: у них свой замер скорости.
+        let copies = direct
+            && cfg!(windows)
+            && crate::ghosting::copies_here(
+                None,
+                encoder != CPU_ENCODER,
+                seconds * f64::from(settings.fps),
+                f64::from(settings.fps),
+                profile.segments as usize,
+            ) > 1;
         let result = estimate::estimate(
             &Input {
-                profile: profile.key.to_owned(),
+                profile: if copies {
+                    crate::ghosting::COPIES_PROFILE
+                } else {
+                    profile.key
+                }
+                .to_owned(),
                 launches: Some(profile.launches),
                 segments: Some(profile.segments),
                 seconds,
@@ -1861,7 +1918,11 @@ impl DemoApi {
                 width: f64::from(settings.width),
                 height: f64::from(settings.height),
                 output_seconds: seconds / settings.speed,
-                preset: settings.preset.clone(),
+                preset: if direct {
+                    "copy".to_owned()
+                } else {
+                    settings.preset.clone()
+                },
                 gpu: encoder != CPU_ENCODER,
             },
             &self.learned_speed(),
@@ -1955,7 +2016,7 @@ impl DemoApi {
     }
 
     /// Предпросмотр: 720p30, быстрое кодирование, со звуком; из окна — отрезок и вид в кадре
-    /// (выбор запоминается), из настроек экспорта — надпись проверки данных.
+    /// (выбор запоминается).
     fn preview_input(&self, raw: &Value) -> Value {
         let range = raw
             .get("range")
@@ -1979,7 +2040,6 @@ impl DemoApi {
         }
         input["encoder"] = json!("auto");
         input["range"] = range;
-        input["integrity"] = self.saved_settings()["integrity"].clone();
         input
     }
 
@@ -2652,6 +2712,39 @@ fn failure_code(failure: &Failure) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_file_is_only_for_demos_the_game_list_shows() {
+        let dirs = ["mod".to_owned(), "mod/demos".to_owned()];
+        let root = Path::new("lib").join("game");
+        let at = |parts: &[&str]| {
+            let path = parts
+                .iter()
+                .fold(root.clone(), |path, part| path.join(part));
+            path.to_string_lossy().into_owned()
+        };
+        let file = |root: &str, path: String| game_file(root, &dirs, &path);
+        let root_text = root.to_string_lossy();
+        assert_eq!(
+            file(&root_text, at(&["mod", "demos", "a.dem"])).as_deref(),
+            Some("mod/demos/a.dem")
+        );
+        assert_eq!(
+            file(&root_text, at(&["mod", "a.dem"])).as_deref(),
+            Some("mod/a.dem")
+        );
+        // Папка рана внутри папки демок: в списке игры её демок нет.
+        assert_eq!(
+            file(&root_text, at(&["mod", "demos", "run", "a.dem"])),
+            None
+        );
+        // Корень игры и чужая папка мода.
+        assert_eq!(file(&root_text, at(&["a.dem"])), None);
+        assert_eq!(file(&root_text, at(&["other", "a.dem"])), None);
+        // Начало пути совпало по буквам, но не по папкам: файл не в этой игре.
+        let near = Path::new("lib").join("gam");
+        assert_eq!(file(&near.to_string_lossy(), at(&["mod", "a.dem"])), None);
+    }
 
     #[test]
     fn origin_of_github_and_site() {

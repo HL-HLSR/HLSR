@@ -177,7 +177,8 @@ fn the_demo_page_talks_to_the_main_process_like_0_4_9(cx: &mut TestAppContext) {
     assert_eq!(
         calls(&fx, "demo-preview-start"),
         [
-            json!(["gh", {"range": null, "keyhud": false, "hud": true, "ownConfig": true, "ownHud": true}])
+            json!(["gh", {"range": null, "keyhud": false, "hud": true, "ownConfig": true, "ownHud": true,
+                "music": true}])
         ]
     );
     fx.emit(
@@ -394,4 +395,83 @@ fn the_inspector_sees_every_demo_control(cx: &mut TestAppContext) {
     click(cx, "dmp-rendered-delete");
     settle(cx, 20);
     assert_marked(cx, &["button:confirm-cancel", "button:confirm-accept"]);
+}
+
+/// Демки HL1 из папки игры: значки «Упаковать в архив» и «Удалить демо» в шапке карточки зовут каналы
+/// прежнего раздела «Демо» персонализации.
+#[gpui::test]
+fn game_demos_are_packed_and_deleted_from_the_card(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let run = item(
+        "run",
+        json!({"gameId": "hl1-won", "game": "hl1", "kind": "segments", "segmentCount": 2, "map": "c1a0"}),
+    );
+    let mut invoke = invoke();
+    invoke["demo-list"] = json!({"status": "ok", "items": [run]});
+    invoke["demo-inspect"] = json!({"status": "ok", "item": run,
+        "segments": [
+            {"name": "run_1.dem", "duration": 60, "file": "valve/run_1.dem"},
+            {"name": "run_2.dem", "duration": 84.46, "file": "valve/run_2.dem"}],
+        "markers": [],
+        "render": {"ok": true, "code": null,
+            "view": {"keyhud": false, "hud": true, "ownConfig": true, "ownHud": true}}});
+    invoke["game-demos-list"] = json!({"status": "ok", "demos": [
+        {"dir": "valve", "name": "run_1.dem", "size": 10, "mtimeMs": 1},
+        {"dir": "valve", "name": "run_2.dem", "size": 10, "mtimeMs": 2},
+        {"dir": "valve", "name": "other.dem", "size": 10, "mtimeMs": 3}]});
+    invoke["game-demos-pack"] = json!({"status": "ok",
+        "archive": {"name": "hl1-demos-2026-11-17-1200.zip", "size": 2048}});
+    invoke["game-demos-archive-reveal"] = json!({"status": "ok"});
+    invoke["game-runs-delete"] = json!({"status": "ok", "name": "run.dem"});
+    let fx = fixtures(invoke);
+    let services: Services = fx.clone();
+    let (_, cx) = cx.add_window_view(|_, cx| LauncherRoot::launcher(services, cx));
+    cx.run_until_parked();
+    section(cx, true);
+    assert_eq!(calls(&fx, "demo-inspect"), [json!(["run"])]);
+
+    click(cx, "dmp-pack");
+    settle(cx, 6);
+    assert_eq!(calls(&fx, "game-demos-list"), [json!(["hl1-won"])]);
+    assert_eq!(
+        calls(&fx, "game-demos-pack"),
+        [
+            json!(["hl1-won", [{"dir": "valve", "name": "run_1.dem"}, {"dir": "valve", "name": "run_2.dem"}]])
+        ]
+    );
+    assert_eq!(
+        calls(&fx, "game-demos-archive-reveal"),
+        [json!(["hl1-demos-2026-11-17-1200.zip"])],
+        "готовый архив показан в папке"
+    );
+    click(cx, "dmp-archive-reveal");
+    assert_eq!(calls(&fx, "game-demos-archive-reveal").len(), 2);
+
+    // Удаление: вопрос, Esc ничего не зовёт; согласие — по вызову на файл и список заново.
+    click(cx, "dmp-delete-files");
+    settle(cx, 20);
+    cx.simulate_keystrokes("escape");
+    settle(cx, 20);
+    assert_eq!(calls(&fx, "game-runs-delete"), Vec::<Value>::new());
+    click(cx, "dmp-delete-files");
+    settle(cx, 20);
+    click(cx, "confirm-accept");
+    settle(cx, 20);
+    assert_eq!(
+        calls(&fx, "game-runs-delete"),
+        [
+            json!(["hl1-won", "run_1.dem", "valve"]),
+            json!(["hl1-won", "run_2.dem", "valve"])
+        ]
+    );
+    assert_eq!(
+        calls(&fx, "game-demos-list").len(),
+        2,
+        "имена сверены со свежим списком"
+    );
+    assert_eq!(
+        calls(&fx, "demo-list").len(),
+        2,
+        "список страницы перечитан"
+    );
 }

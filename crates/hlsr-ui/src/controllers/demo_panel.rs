@@ -10,17 +10,21 @@
 use super::boot::{Translate, format_size};
 use super::demo_tool::{
     self, ClipRange, Edge, PlayerInput, RenderedWhich, clock, error_text, first_pick, format_clock,
-    game_name, group_items, group_name, has_demo_extension, mark_range, player_input,
+    game_name, group_items, group_name, has_demo_extension, mark_range, marker_shown, player_input,
 };
-use super::game_demos::format_date_local;
+use super::game_demos::{self, GameDemos, PackNext, format_date_local};
 use super::jsv;
 use crate::intl::{Plural, plural};
 use hlsr_core::js;
 use hlsr_core::language::Language;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// Ответ канала: значение или исключение `invoke`.
 pub type Answer = Result<Value, ()>;
+
+/// Игра HL1 в списке страницы (`gameId` записи): у её демок есть удаление с диска.
+const HL1_GAME_ID: &str = "hl1-won";
 
 /// Вкладка под заголовком.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,6 +156,29 @@ pub struct Carried {
     pub export_outcome: Option<Outcome>,
     pub media: Option<Value>,
     pub card_hidden: bool,
+    pub collapsed: BTreeSet<String>,
+}
+
+/// Файлы демок игры у выбранной записи: упаковка в zip и удаление с диска. Перенесено из раздела
+/// «Демо» персонализации; каналы прежние (`game-demos-*`, `game-runs-delete`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemFiles {
+    /// Список игры, выбор и ход упаковки.
+    pub demos: GameDemos,
+    /// Запись и игра, для которых идёт упаковка или показан архив.
+    pub item: Option<String>,
+    pub game: Option<String>,
+    /// Вопрос удаления: что удалить, каким его показало окно.
+    pub confirm: Option<DeleteAsk>,
+    pub deleting: bool,
+}
+
+/// Вопрос удаления демок с диска: запись, игра и пути демок на момент вопроса.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteAsk {
+    pub id: String,
+    pub game: String,
+    pub files: Vec<String>,
 }
 
 /// Состояние страницы (`data()`).
@@ -159,6 +186,8 @@ pub struct Carried {
 pub struct DemoPanel {
     /// Нижняя карточка свёрнута (кнопка посередине).
     pub card_hidden: bool,
+    /// Свёрнутые группы списка (идентификаторы игр); живут до выхода из лаунчера.
+    collapsed: BTreeSet<String>,
     /// Меняется только через `set_items`/`regroup`: `groups` — их кэш для отрисовки.
     items: Vec<Value>,
     groups: Vec<demo_tool::Group>,
@@ -199,6 +228,7 @@ pub struct DemoPanel {
     /// Вид предпросмотра: `{ keyhud, hud, ownConfig, ownHud }`.
     pub preview_view: Value,
     pub rendered: Rendered,
+    pub files: ItemFiles,
 }
 
 impl Default for DemoPanel {
@@ -239,6 +269,7 @@ impl DemoPanel {
     pub fn new(carried: Carried) -> DemoPanel {
         DemoPanel {
             card_hidden: carried.card_hidden,
+            collapsed: carried.collapsed,
             items: Vec::new(),
             groups: Vec::new(),
             loading: false,
@@ -267,8 +298,10 @@ impl DemoPanel {
             long_preview: None,
             export_initial: None,
             tab: Tab::Demos,
-            preview_view: json!({"keyhud": true, "hud": true, "ownConfig": true, "ownHud": true}),
+            preview_view: json!({"keyhud": true, "hud": true, "ownConfig": true, "ownHud": true,
+                "music": true}),
             rendered: Rendered::default(),
+            files: ItemFiles::default(),
         }
     }
 
@@ -280,6 +313,7 @@ impl DemoPanel {
             export_outcome: self.export_outcome.clone(),
             media: self.media.as_ref().filter(file).cloned(),
             card_hidden: self.card_hidden,
+            collapsed: self.collapsed.clone(),
         }
     }
 
@@ -364,7 +398,7 @@ impl DemoPanel {
             .to_owned()
     }
 
-    /// Метки в карточке — всегда во времени демо: `(метка, время демо)`.
+    /// Метки в карточке (только видимые) — всегда во времени демо: `(метка, время демо)`.
     pub fn side_markers(&self) -> Vec<(Value, f64)> {
         if self.detail.is_none() {
             return Vec::new();
@@ -374,6 +408,7 @@ impl DemoPanel {
         player
             .markers
             .into_iter()
+            .filter(marker_shown)
             .map(|marker| {
                 let time = jsv::num(jsv::prop(&marker, field)).unwrap_or(f64::NAN);
                 (marker, time)
@@ -776,6 +811,18 @@ impl DemoPanel {
         self.card_hidden = !self.card_hidden;
     }
 
+    /// Группа списка свёрнута: под заголовком нет записей.
+    pub fn group_collapsed(&self, id: &str) -> bool {
+        self.collapsed.contains(id)
+    }
+
+    /// Щелчок по заголовку группы: свернуть или развернуть.
+    pub fn toggle_group(&mut self, id: &str) {
+        if !self.collapsed.remove(id) {
+            self.collapsed.insert(id.to_owned());
+        }
+    }
+
     /// `setTab(id)`; `true` — перечитать «Отрендеренные». Плеер прежней вкладки — на паузу.
     pub fn set_tab(&mut self, tab: Tab) -> bool {
         if tab == self.tab {
@@ -994,6 +1041,207 @@ impl DemoPanel {
         self.selected_id = None;
         self.detail = None;
         self.apply_items(jsv::prop(answer, "items"))
+    }
+
+    // ---------- файлы демок игры: zip и удаление ----------
+
+    /// Игра и пути демок выбранной записи внутри папки игры (`detail.segments[].file`:
+    /// «папка/имя»), без повторов. Сегмент без пути — `None`: упаковка и удаление задели бы не
+    /// всю запись.
+    fn game_files(&self) -> Option<(String, Vec<String>)> {
+        let item = self.item()?;
+        if !jsv::is_str(jsv::prop(item, "source"), "game") {
+            return None;
+        }
+        let game = jsv::str_of(jsv::prop(item, "gameId"))?.to_owned();
+        let mut files: Vec<String> = Vec::new();
+        for segment in array_of(jsv::field(self.detail.as_ref(), "segments")).iter() {
+            let path = jsv::str_of(jsv::prop(segment, "file")).filter(|path| !path.is_empty())?;
+            if !files.iter().any(|file| file == path) {
+                files.push(path.to_owned());
+            }
+        }
+        (!files.is_empty()).then_some((game, files))
+    }
+
+    /// Сколько демок в выбранной записи игры; `None` — запись не из папки игры.
+    pub fn pack_count(&self) -> Option<usize> {
+        self.game_files().map(|(_, files)| files.len())
+    }
+
+    /// Упаковка идёт: читается список игры или пишется zip.
+    pub fn packing(&self) -> bool {
+        self.files.demos.loading || self.files.demos.packing
+    }
+
+    /// Упаковка или готовый архив — выбранной записи.
+    pub fn files_own(&self) -> bool {
+        self.files.item.is_some() && self.files.item == self.item_id()
+    }
+
+    /// «Упаковать в архив»: игра для `game-demos-list` и пути демок записи.
+    pub fn pack_begin(&mut self) -> Option<(String, Vec<String>)> {
+        if self.packing() || self.files.deleting {
+            return None;
+        }
+        let (game, files) = self.game_files()?;
+        self.files.demos = GameDemos::default();
+        self.files.demos.begin_load();
+        self.files.item = self.item_id();
+        self.files.game = Some(game.clone());
+        Some((game, files))
+    }
+
+    /// Ответ `game-demos-list`: что упаковать (`game-demos-pack`). Демки записи ищутся в свежем
+    /// списке игры: путь из окна в упаковку не попадает. `None` — упаковки нет, вид перечитывает
+    /// список страницы.
+    pub fn pack_listed(
+        &mut self,
+        files: &[String],
+        answer: &Answer,
+        t: Translate,
+    ) -> Option<Value> {
+        let demos = &mut self.files.demos;
+        demos.list_done(answer.as_ref().map_err(|_| ()), 0.0, t);
+        demos.set_all(false);
+        let keys = matched_keys(&demos.demos, files);
+        for key in &keys {
+            demos.toggle(key);
+        }
+        let error = demos.list_error.take();
+        let items = if error.is_none() && keys.len() == files.len() {
+            demos.begin_pack()
+        } else {
+            None
+        };
+        if items.is_none() {
+            self.files.item = None;
+            let text = error.unwrap_or_else(|| t("#L_DEMOS_ERR_CHANGED", &[]));
+            self.notice = Some(Notice::error(text));
+        }
+        items
+    }
+
+    /// Событие `game-demos-pack-progress`.
+    pub fn pack_progress(&mut self, payload: &Value) {
+        if let Some(game) = &self.files.game {
+            self.files.demos.progress(game, payload);
+        }
+    }
+
+    /// Ответ `game-demos-pack`: показать архив в папке или перечитать список.
+    pub fn pack_done(&mut self, answer: &Answer, t: Translate) -> PackNext {
+        let next = self
+            .files
+            .demos
+            .pack_done(answer.as_ref().map_err(|_| ()), t);
+        if let Some(error) = self.files.demos.pack_error.take() {
+            self.files.item = None;
+            self.notice = Some(Notice::error(error));
+        }
+        next
+    }
+
+    /// «Удалить демо» есть у демок HL1 из папки игры (у Ghosting удаления нет, как в 0.4.9).
+    pub fn can_delete_files(&self) -> bool {
+        self.game_files()
+            .is_some_and(|(game, _)| game == HL1_GAME_ID)
+    }
+
+    /// Имена файлов вопроса удаления: пункты окна.
+    pub fn delete_files_items(&self) -> Vec<String> {
+        let files = self.files.confirm.as_ref().map(|ask| ask.files.as_slice());
+        files
+            .unwrap_or_default()
+            .iter()
+            .map(|file| base_name(file).to_owned())
+            .collect()
+    }
+
+    /// «Удалить демо»: вопрос запоминает пути. Пока идёт упаковка или уже висит вопрос об
+    /// удалении видео (окно одно на оба), не спрашивается.
+    pub fn ask_delete_files(&mut self) {
+        if self.files.deleting
+            || self.packing()
+            || self.rendered.confirm.is_some()
+            || !self.can_delete_files()
+        {
+            return;
+        }
+        if let (Some(id), Some((game, files))) = (self.item_id(), self.game_files()) {
+            self.files.confirm = Some(DeleteAsk { id, game, files });
+        }
+    }
+
+    /// Ответ на вопрос: что удалить — то, что показало окно. Запись или её демки сменились, пока
+    /// вопрос висел, — ничего. Вид читает `game-demos-list`, потом зовёт `game-runs-delete` по
+    /// одному файлу.
+    pub fn delete_files_resolved(&mut self, accepted: bool) -> Option<DeleteAsk> {
+        let ask = self.files.confirm.take()?;
+        let same = self.is_selected_item(&ask.id)
+            && self
+                .game_files()
+                .is_some_and(|(game, files)| game == ask.game && files == ask.files);
+        if !accepted || self.files.deleting || self.packing() || !same {
+            return None;
+        }
+        self.files.deleting = true;
+        Some(ask)
+    }
+
+    /// Ответ `game-demos-list` перед удалением: папка и имя каждой демки для `game-runs-delete`
+    /// (с папкой канал удаляет только в ней). Каждая демка записи должна быть в свежем списке по
+    /// своему пути буква в букву — регистр тоже: там, где он различается, одноимённый файл в
+    /// другом регистре — другой файл. Иначе `None`: удалился бы файл, которого вопрос не показывал.
+    pub fn delete_files_listed(
+        &mut self,
+        files: &[String],
+        answer: &Answer,
+        t: Translate,
+    ) -> Option<Vec<(String, String)>> {
+        let mut listed = GameDemos::default();
+        listed.list_done(answer.as_ref().map_err(|_| ()), 0.0, t);
+        let same = |demo: &&game_demos::Demo, file: &str| {
+            file.rsplit_once('/') == Some((demo.dir.as_str(), demo.name.as_str()))
+        };
+        let found = |file: &String| listed.demos.iter().find(|demo| same(demo, file));
+        let target = |demo: &game_demos::Demo| (demo.dir.clone(), demo.name.clone());
+        let targets: Vec<_> = files.iter().filter_map(found).map(target).collect();
+        if targets.len() == files.len() {
+            return Some(targets);
+        }
+        self.files.deleting = false;
+        self.notice = Some(Notice::error(t("#L_GS_DEMO_DELETE_FAILED", &[])));
+        None
+    }
+
+    /// Ответы `game-runs-delete` по порядку файлов (вид останавливается на первом отказе; пусто —
+    /// до удаления не дошло). Потом вид перечитывает список страницы, а с ним и выбранную запись.
+    pub fn delete_files_done(&mut self, id: &str, answers: &[Answer], t: Translate) {
+        self.files.deleting = false;
+        if answers.is_empty() {
+            return;
+        }
+        if let Some(failed) = answers.iter().find(|answer| ok(answer).is_none()) {
+            let running = jsv::is_str(jsv::prop(&error_of(failed), "code"), "GAME_RUNNING");
+            let key = if running {
+                "#L_D_ERR_GAME_RUNNING"
+            } else {
+                "#L_GS_DEMO_DELETE_FAILED"
+            };
+            self.notice = Some(Notice::error(t(key, &[])));
+            return;
+        }
+        if self.files.item.as_deref() == Some(id) {
+            self.files = ItemFiles::default();
+        }
+        if jsv::field(self.media.as_ref(), "itemId") == Some(&json!(id)) {
+            self.media = None;
+        }
+        if self.selected_id.as_deref() == Some(id) {
+            self.selected_id = None;
+            self.detail = None;
+        }
     }
 
     /// `move(index, delta)`: id и новый порядок для `demo-reorder`.
@@ -1544,7 +1792,10 @@ impl DemoPanel {
 
     /// Корзина: «Удалить» открыло вопрос.
     pub fn ask_delete(&mut self) {
-        self.rendered.confirm = self.open_name();
+        // Окно вопроса одно на видео и на демки игры.
+        if self.files.confirm.is_none() {
+            self.rendered.confirm = self.open_name();
+        }
     }
 
     /// Ответ на вопрос удаления: имя для `demo-rendered-delete`. Плееры отпускают файл.
@@ -1596,6 +1847,41 @@ impl DemoPanel {
         };
         vec![name.to_owned(), timeline]
     }
+}
+
+/// Имя файла из пути с любым разделителем.
+fn base_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Ключи демок игры (`game-demos-list`) для путей записи: хвост пути — «/папка/имя». Сравнение
+/// без учёта регистра и вида разделителя; из подходящих — точное по регистру, потом с самой
+/// длинной папкой. Путь без пары и повтор пропускаются. Демо из корня игры (папка пустая) пары
+/// не получает: папка игры здесь неизвестна, и оно совпало бы с любым одноимённым файлом
+/// (у HL1 и Ghosting демки лежат в папках модов).
+fn matched_keys(demos: &[game_demos::Demo], files: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for file in files {
+        let file = format!("/{}", file.replace('\\', "/"));
+        let folded = file.to_lowercase();
+        let best = demos
+            .iter()
+            .filter(|demo| !demo.dir.is_empty())
+            .filter_map(|demo| {
+                let tail = format!("/{}/{}", demo.dir, demo.name);
+                folded
+                    .ends_with(&tail.to_lowercase())
+                    .then(|| ((file.ends_with(&tail), demo.dir.len()), demo))
+            })
+            .max_by_key(|(rank, _)| *rank);
+        if let Some((_, demo)) = best {
+            let key = demo.key();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
 }
 
 fn has_file(media: &Value) -> bool {
@@ -1967,6 +2253,224 @@ mod tests {
     }
 
     #[test]
+    fn game_demos_pack_into_a_zip_and_delete_from_disk() {
+        let note = |panel: &DemoPanel| panel.notice.as_ref().map(|notice| notice.text.clone());
+        let mut panel = DemoPanel::default();
+        let run = item(
+            "run",
+            json!({"gameId": "hl1-won", "game": "hl1", "kind": "segments", "segmentCount": 2}),
+        );
+        panel.apply_items(Some(&json!([run.clone()])));
+        panel.select("run");
+        let mut whole = detail(run, ready());
+        // Повтор пути считается один раз.
+        whole["segments"] = json!([
+            {"name": "run_1.dem", "file": "valve/run_1.dem"},
+            {"name": "run_2.dem", "file": "valve/run_2.dem"},
+            {"name": "run_2.dem", "file": "valve/run_2.dem"},
+        ]);
+        panel.inspect_done("run", &Ok(whole.clone()), &t);
+        assert_eq!(panel.pack_count(), Some(2));
+        assert!(panel.can_delete_files());
+
+        // Упаковка: список игры, пары по хвосту пути, zip.
+        let (game, files) = panel.pack_begin().expect("упаковка началась");
+        assert_eq!(game, "hl1-won");
+        assert_eq!(panel.pack_begin(), None, "уже идёт");
+        let listed: Answer = Ok(json!({"status": "ok", "demos": [
+            {"dir": "valve", "name": "run_1.dem", "size": 10, "mtimeMs": 1},
+            {"dir": "valve", "name": "run_2.dem", "size": 10, "mtimeMs": 2},
+            {"dir": "valve", "name": "other.dem", "size": 10, "mtimeMs": 3},
+        ]}));
+        assert_eq!(
+            panel.pack_listed(&files, &listed, &t),
+            Some(
+                json!([{"dir": "valve", "name": "run_1.dem"}, {"dir": "valve", "name": "run_2.dem"}])
+            ),
+            "новая чужая демка в архив не попала"
+        );
+        assert!(panel.packing() && panel.files_own());
+        // Пока пишется zip, удаление не спрашивается.
+        panel.ask_delete_files();
+        assert_eq!(panel.files.confirm, None, "идёт упаковка");
+        panel.pack_progress(&json!({"gameId": "ghosting-renewed", "percent": 7}));
+        panel.pack_progress(&json!({"gameId": "hl1-won", "percent": 42}));
+        assert_eq!(panel.files.demos.pack_label(&t), "#L_DEMOS_PACKING 42%");
+        let done: Answer = Ok(json!({"status": "ok",
+            "archive": {"name": "hl1-demos-2026-12-10-1200.zip", "size": 2048}}));
+        assert_eq!(
+            panel.pack_done(&done, &t),
+            PackNext::Reveal("hl1-demos-2026-12-10-1200.zip".into())
+        );
+        assert!(!panel.packing() && panel.files_own());
+        assert!(panel.files.demos.archive_label(&t).is_some());
+
+        // Демка пропала из папки игры: упаковки нет, строка об ошибке.
+        let (_, files) = panel.pack_begin().expect("вторая упаковка");
+        let gone: Answer =
+            Ok(json!({"status": "ok", "demos": [{"dir": "valve", "name": "run_1.dem"}]}));
+        assert_eq!(panel.pack_listed(&files, &gone, &t), None);
+        assert_eq!(note(&panel).as_deref(), Some("#L_DEMOS_ERR_CHANGED"));
+        assert!(!panel.packing() && !panel.files_own());
+        // Отказ канала упаковки и его исключение.
+        let (_, files) = panel.pack_begin().expect("третья упаковка");
+        assert!(panel.pack_listed(&files, &listed, &t).is_some());
+        let busy: Answer = Ok(json!({"status": "error", "code": "PACK_BUSY"}));
+        assert_eq!(panel.pack_done(&busy, &t), PackNext::Nothing);
+        assert_eq!(note(&panel).as_deref(), Some("#L_DEMOS_ERR_BUSY"));
+        panel.notice = None;
+        let (_, files) = panel.pack_begin().expect("четвёртая упаковка");
+        assert!(panel.pack_listed(&files, &listed, &t).is_some());
+        let _ = panel.pack_done(&Err(()), &t);
+        assert!(!panel.packing() && !panel.files_own());
+        assert!(
+            note(&panel).is_some(),
+            "исключение канала — строка об ошибке"
+        );
+
+        // Удаление: вопрос помнит пути, отмена ничего не начинает.
+        panel.ask_delete_files();
+        let ask = panel.files.confirm.clone().expect("вопрос");
+        assert_eq!((ask.id.as_str(), ask.game.as_str()), ("run", "hl1-won"));
+        assert_eq!(panel.delete_files_items(), ["run_1.dem", "run_2.dem"]);
+        assert_eq!(panel.delete_files_resolved(false), None, "отмена");
+        // Вопрос об удалении видео уже висит: окно одно, второй вопрос не задаётся.
+        panel.rendered.confirm = Some("x.mp4".into());
+        panel.ask_delete_files();
+        assert_eq!(panel.files.confirm, None);
+        panel.rendered.confirm = None;
+        // И наоборот: при вопросе о демках вопрос о видео не задаётся.
+        panel.ask_delete_files();
+        panel.ask_delete();
+        assert_eq!(panel.rendered.confirm, None);
+        // Демки записи сменились, пока вопрос висел: согласие ничего не удаляет.
+        let mut other = whole.clone();
+        other["segments"] = json!([{"name": "run_9.dem", "file": "valve/run_9.dem"}]);
+        panel.detail = Some(other);
+        assert_eq!(panel.delete_files_resolved(true), None, "запись уже другая");
+        assert!(!panel.files.deleting);
+        panel.detail = Some(whole.clone());
+
+        panel.ask_delete_files();
+        let ask = panel
+            .delete_files_resolved(true)
+            .expect("удаление началось");
+        assert!(panel.files.deleting);
+        panel.ask_delete_files();
+        assert_eq!(panel.files.confirm, None, "уже удаляется");
+        assert_eq!(panel.pack_begin(), None, "упаковка ждёт удаления");
+        // Одно имя в двух папках игры: канал получает папку демки записи.
+        let pair = |dir: &str, name: &str| (dir.to_owned(), name.to_owned());
+        let both = vec![pair("valve", "run_1.dem"), pair("valve", "run_2.dem")];
+        let twice: Answer = Ok(json!({"status": "ok", "demos": [
+            {"dir": "valve_russian", "name": "RUN_1.dem"}, {"dir": "valve", "name": "run_1.dem"},
+            {"dir": "valve", "name": "run_2.dem"}]}));
+        assert_eq!(
+            panel.delete_files_listed(&ask.files, &twice, &t),
+            Some(both.clone())
+        );
+        assert!(panel.files.deleting);
+        panel.delete_files_done(&ask.id, &[], &t);
+        assert!(!panel.files.deleting);
+        assert_eq!(panel.selected_id.as_deref(), Some("run"), "выбор на месте");
+        // Демки записи в папке уже нет: одноимённая лежит в другой папке или в той же, но в
+        // другом регистре, — отказ.
+        let moved: Answer = Ok(json!({"status": "ok", "demos": [
+            {"dir": "valve_russian", "name": "run_1.dem"}, {"dir": "valve", "name": "run_2.dem"}]}));
+        let cased: Answer = Ok(json!({"status": "ok", "demos": [
+            {"dir": "valve", "name": "RUN_1.dem"}, {"dir": "valve", "name": "run_2.dem"}]}));
+        for gone in [moved, cased] {
+            panel.notice = None;
+            panel.ask_delete_files();
+            let ask = panel.delete_files_resolved(true).expect("второе удаление");
+            assert_eq!(panel.delete_files_listed(&ask.files, &gone, &t), None);
+            assert_eq!(note(&panel).as_deref(), Some("#L_GS_DEMO_DELETE_FAILED"));
+            assert!(!panel.files.deleting);
+        }
+        // Список игры не прочитался.
+        panel.ask_delete_files();
+        let ask = panel.delete_files_resolved(true).expect("третье удаление");
+        assert_eq!(panel.delete_files_listed(&ask.files, &Err(()), &t), None);
+        assert!(!panel.files.deleting);
+        // Игра запущена: отказ канала, запись остаётся.
+        panel.ask_delete_files();
+        let ask = panel
+            .delete_files_resolved(true)
+            .expect("четвёртое удаление");
+        assert_eq!(
+            panel.delete_files_listed(&ask.files, &listed, &t),
+            Some(both)
+        );
+        let running: Answer = Ok(json!({"status": "error", "code": "GAME_RUNNING"}));
+        panel.delete_files_done(&ask.id, &[running], &t);
+        assert_eq!(note(&panel).as_deref(), Some("#L_D_ERR_GAME_RUNNING"));
+        assert!(!panel.files.deleting);
+        assert_eq!(panel.selected_id.as_deref(), Some("run"));
+        // Первый файл удалён, на втором исключение канала: запись остаётся (вид её перечитает).
+        panel.ask_delete_files();
+        let ask = panel.delete_files_resolved(true).expect("пятое удаление");
+        let deleted: Answer = Ok(json!({"status": "ok", "name": "run_1.dem"}));
+        panel.delete_files_done(&ask.id, &[deleted.clone(), Err(())], &t);
+        assert_eq!(note(&panel).as_deref(), Some("#L_GS_DEMO_DELETE_FAILED"));
+        assert_eq!(panel.selected_id.as_deref(), Some("run"));
+        // Оба файла удалены: выбор снят.
+        panel.ask_delete_files();
+        let ask = panel.delete_files_resolved(true).expect("шестое удаление");
+        panel.delete_files_done(&ask.id, &[deleted.clone(), deleted], &t);
+        assert_eq!(panel.selected_id, None);
+        assert_eq!(panel.detail, None);
+
+        // Ghosting: упаковка есть, удаления нет. Ручная запись — ни того ни другого.
+        let mut panel = DemoPanel::default();
+        loaded(&mut panel);
+        assert_eq!(panel.pack_count(), None, "у сегментов нет пути");
+        let segments = json!([{"name": "gh.dem", "file": "ghosting/demos/gh.dem"}]);
+        let mut gh = detail(item("gh", json!({})), ready());
+        gh["segments"] = segments.clone();
+        panel.detail = Some(gh);
+        assert_eq!(panel.pack_count(), Some(1));
+        assert!(!panel.can_delete_files());
+        panel.ask_delete_files();
+        assert_eq!(panel.files.confirm, None);
+        let mut manual = detail(item("gh", json!({"source": "manual"})), ready());
+        manual["segments"] = segments;
+        panel.detail = Some(manual);
+        assert_eq!(panel.pack_count(), None);
+        // Сегмент без пути: запись целиком не упаковать и не удалить.
+        let mut partial = detail(item("gh", json!({})), ready());
+        partial["segments"] = json!([
+            {"name": "gh.dem", "file": "ghosting/demos/gh.dem"}, {"name": "gh2.dem"}]);
+        panel.detail = Some(partial);
+        assert_eq!(panel.pack_count(), None);
+
+        // Хвост пути: из «valve» и «mods/valve» берётся папка длиннее; «myvalve» — не «valve»;
+        // демо из корня игры пары не получает.
+        let demo = |dir: &str, name: &str| game_demos::Demo {
+            dir: dir.into(),
+            name: name.into(),
+            size: 0.0,
+            mtime_ms: 0.0,
+        };
+        let demos = [
+            demo("valve", "run.dem"),
+            demo("mods/valve", "run.dem"),
+            demo("", "root.dem"),
+        ];
+        let files = [
+            "C:\\G\\mods\\valve\\RUN.dem".to_owned(),
+            "C:\\G\\root.dem".to_owned(),
+            "C:\\G\\valve\\root.dem".to_owned(),
+            "C:\\G\\none.dem".to_owned(),
+            "C:\\G\\myvalve\\other.dem".to_owned(),
+        ];
+        assert_eq!(matched_keys(&demos, &files), ["mods/valve|run.dem"]);
+        assert_eq!(
+            matched_keys(&demos, &["C:\\G\\myvalve\\run.dem".to_owned()]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn rendered_videos_open_delete_and_export_from_their_source() {
         let mut panel = DemoPanel::default();
         loaded(&mut panel);
@@ -2143,11 +2647,25 @@ mod tests {
             json!({"itemId": "s", "result": {"markers": [{"t": 1, "sourceTime": 7, "type": "map"}]}}),
         );
         assert_eq!(panel.side_markers()[0].1, 7.);
+        // В карточке только карты, главы и финиш: загрузки сейвов и таймер не показаны.
+        panel.media = Some(json!({"itemId": "s", "result": {"markers": [
+            {"t": 1, "sourceTime": 7, "type": "saveload", "label": "2"},
+            {"t": 1, "sourceTime": 7, "type": "timer", "label": "0:07"},
+            {"t": 2, "sourceTime": 8, "type": "chapter", "label": "1"},
+            {"t": 3, "sourceTime": 9, "type": "finish", "label": "0:09"}]}}));
+        let shown: Vec<f64> = panel.side_markers().iter().map(|mark| mark.1).collect();
+        assert_eq!(shown, [8., 9.]);
         // Смена языка: файл экспорта переживает, предпросмотр — нет.
         assert_eq!(panel.carried().media, None);
         panel.media = Some(json!({"itemId": "s", "result": {"file": "C:\\v.mp4"}}));
         panel.card_hidden = true;
+        // Свёрнутые группы списка тоже переживают; второй щелчок разворачивает.
+        panel.toggle_group("hl1-won");
+        panel.toggle_group("ghosting-renewed");
+        panel.toggle_group("hl1-won");
+        assert!(panel.group_collapsed("ghosting-renewed") && !panel.group_collapsed("hl1-won"));
         let carried = panel.carried();
         assert!(carried.media.is_some() && carried.card_hidden);
+        assert!(DemoPanel::new(carried).group_collapsed("ghosting-renewed"));
     }
 }

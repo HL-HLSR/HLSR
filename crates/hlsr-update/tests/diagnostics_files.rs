@@ -14,9 +14,9 @@ use hlsr_update::diagnostics::zip::timestamp_name_at;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::LazyLock;
-use support::{Mismatches, fixture, items, sha256_hex, str_of};
+use support::{Mismatches, fixture_moved, items, sha256_hex, str_of};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 fn pairs(env: &Value) -> Vec<(String, String)> {
     env.as_object()

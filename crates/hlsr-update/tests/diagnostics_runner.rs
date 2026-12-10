@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 use support::diagnostics::{
     StubContext, StubDns, StubRequest, Tokens, merge, platform_of, rows, write_files,
 };
-use support::{Mismatches, fixture, items, str_of};
+use support::{Mismatches, fixture_moved, items, str_of};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 struct Outcome {
     result: RunResult,

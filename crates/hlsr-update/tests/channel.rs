@@ -26,7 +26,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::LazyLock;
 use std::task::{Context, Poll};
-use support::{Mismatches, assert_json_eq, fixture, items, str_of};
+use support::{Mismatches, assert_json_eq, fixture, items, moved_endpoints, str_of};
 use tokio::io::{AsyncRead, ReadBuf};
 
 static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("channel.json"));
@@ -99,7 +99,8 @@ fn production_key_id_is_the_hash_of_the_spki() {
 #[test]
 fn endpoints_match_node() {
     let mut mismatches = Mismatches::default();
-    for case in items(&FIXTURE["endpoints"]) {
+    let endpoints = moved_endpoints(&FIXTURE["endpoints"]);
+    for case in items(&endpoints) {
         let name = str_of(&case["platform"]);
         // `launcherFor` — любая ОС, кроме Linux, Windows.
         let target = if name == "linux" {

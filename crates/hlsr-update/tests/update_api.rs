@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use support::diagnostics::{StubContext, StubDns, StubRequest, merge};
-use support::fixture;
+use support::fixture_moved;
 
 type Calls = Arc<Mutex<Vec<String>>>;
 
@@ -305,7 +305,7 @@ async fn service_state_goes_to_the_window_and_the_taskbar() {
 
 // ------------------------------------------------------------------ диагностика
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 struct Dialog(Option<PathBuf>);
 

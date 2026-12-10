@@ -33,11 +33,14 @@ pub struct Picked<'a> {
     pub frames: f64,
 }
 
-/// Вырезанный отрезок времени демо.
+/// Отрезок времени демо, которого в материале нет или который в нём короче (`keep`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cut {
     pub from: f64,
     pub to: f64,
+    /// Какая доля отрезка осталась в материале: 0 — вырезан целиком, 0.1 — прошёл в 10 раз
+    /// быстрее (`SCALE` в журнале `-ghrender`: карта ускоряет катсцену через `host_timescale`).
+    pub keep: f64,
 }
 
 /// `planSegments(...)`.
@@ -107,6 +110,7 @@ pub fn plan_segments(segments: &[Segment], range: Option<Range>, fps: f64) -> Pl
         .map(|item| Cut {
             from: round3(item.start),
             to: round3(item.end),
+            keep: 0.0,
         })
         .collect();
     let frames_total: f64 = picked.iter().map(|item| item.frames).sum();

@@ -18,26 +18,31 @@
 //! помощника, журнал консоли (`+con_logfile`) — в папке задания.
 
 use crate::errors::DemoError;
+use crate::frame_pipe::FramePipe;
 use crate::game_render::{self, Active, FPS, GameRender, Launch, Ports, Spec};
 use crate::ghrender::{self, Fields, GameArgs, Line};
 use crate::jobs::{Adapter, Material, RenderProgress, RenderRequest, SegmentProgress};
 use crate::library::{Described, Segment};
 use crate::planner::Source;
+use crate::render_host::StartRequest;
 use crate::source_render::{self, Picked, TgaInfo, command_line, plan_segments};
 use hlsr_core::js::latin1_string;
 use hlsr_core::js::math_round;
 use hlsr_core::js::number::number_to_string;
 use hlsr_core::json_text::js_number;
 use hlsr_delivery::files_manifest::hash_file_sync;
+use hlsr_delivery::paths::remove_within_zone;
 use hlsr_delivery::ports::FreeSpace;
 use serde_json::{Map, json};
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,10 +57,15 @@ pub const REG_FILE: &str = "ghosting-render.settings.reg";
 pub const UNMUTE_PENDING: &str = "ghostingUnmutePending";
 /// Профиль оценки времени ([`crate::estimate::profile`]).
 pub const PROFILE: &str = "ghosting-ghrender";
+/// То же, когда мод отдаёт кадры в трубу ([`ghrender::Caps::pipe`]): рендер заметно быстрее.
+pub const PIPE_PROFILE: &str = "ghosting-pipe";
+/// Профиль оценки рендера несколькими копиями игры ([`copies_here`]).
+pub const COPIES_PROFILE: &str = "ghosting-copies";
 const STEAM_APP_ID: &str = "243730";
 
 /// Что у Ghosting своё (`SPEC`). `integrity` — «GH DEMO DATA: INTACT» по выбору игрока;
-/// `ownConfig`, `ownHud` — стандартный конфиг или HUD ([`source_render::config_arguments`]).
+/// `ownConfig`, `ownHud` — стандартный конфиг или HUD ([`source_render::config_arguments`]);
+/// `music` — музыку игры можно убрать ([`config_for`]).
 pub const SPEC: Spec = Spec {
     game_id: GAME_ID,
     image: EXE,
@@ -67,7 +77,14 @@ pub const SPEC: Spec = Spec {
     other_running: None,
     required: &[EXE, MOD],
     render_root,
-    caps: &["keyhud", "audio", "integrity", "ownConfig", "ownHud"],
+    caps: &[
+        "keyhud",
+        "audio",
+        "integrity",
+        "ownConfig",
+        "ownHud",
+        "music",
+    ],
 };
 
 /// Спецификация нативной Linux-сборки Ghosting (`hl2_linux`, без реестра и mute Windows).
@@ -82,7 +99,14 @@ pub const LINUX_SPEC: Spec = Spec {
     other_running: None,
     required: &[LINUX_EXE, MOD],
     render_root,
-    caps: &["keyhud", "audio", "integrity", "ownConfig", "ownHud"],
+    caps: &[
+        "keyhud",
+        "audio",
+        "integrity",
+        "ownConfig",
+        "ownHud",
+        "music",
+    ],
 };
 
 fn render_root(install: &Path) -> PathBuf {
@@ -185,7 +209,12 @@ fn config_for(
         };
         write().map_err(|error| with_message("JOB_FAILED", error.to_string()))?;
     }
-    Ok(plan.args)
+    let mut args = plan.args;
+    if !request.music {
+        // Команды `+` движок выполняет после конфигов игрока: громкость из них не вернётся.
+        args.extend(["+snd_musicvolume".to_owned(), "0".to_owned()]);
+    }
+    Ok(args)
 }
 
 #[cfg(target_os = "linux")]
@@ -317,6 +346,87 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     drop(source);
     let _ = fs::remove_file(from);
     Ok(())
+}
+
+/// `audio.wav` игры по её `DONE` из её папки `dir` — в `target`; `None` — звука нет или он не нужен.
+fn take_audio(
+    request: &RenderRequest,
+    done: &Fields,
+    dir: &Path,
+    target: &Path,
+) -> Result<Option<String>, DemoError> {
+    let wav = dir.join("audio.wav");
+    if !(request.audio && done.get("audio") == Some("audio.wav") && wav.exists()) {
+        return Ok(None);
+    }
+    move_file(&wav, target).map_err(|error| with_message("JOB_FAILED", error.to_string()))?;
+    Ok(Some(target.to_string_lossy().into_owned()))
+}
+
+/// Таймлайн и вырезанное по журналу (`SEGMENT`, `TIMER`) из `written` кадров — в `material`.
+/// `segments` — записи всего задания (`-ghrender_segments`), `None` — весь ран.
+fn material_of(
+    request: &RenderRequest,
+    picked: &[Picked],
+    segments: Option<&str>,
+    journal: &Journal,
+    written: u32,
+    material: Material,
+) -> Result<Material, DemoError> {
+    let mut t = 0.0;
+    let starts: Vec<f64> = request
+        .item
+        .segments
+        .iter()
+        .map(|segment| {
+            let start = t;
+            t += segment.duration().filter(|d| *d > 0.0).unwrap_or(0.0);
+            start
+        })
+        .collect();
+    // Хвост после последнего кадра — до конца последней записи диапазона.
+    let total = picked.last().map_or(0.0, |item| item.end);
+    let timeline = ghrender::timeline_of(
+        &journal.segments,
+        &journal.timers,
+        &journal.scales,
+        f64::from(written),
+        f64::from(request.fps),
+        &starts,
+        total,
+    );
+    // Без якорей SEGMENT материал диапазона считался бы с начала рана — клип не из того места.
+    if let Some(segments) = segments
+        && timeline.markers.is_empty()
+    {
+        return Err(with_message(
+            "RENDER_FAILED",
+            format!("В журнале -ghrender нет строк SEGMENT для записей {segments}"),
+        ));
+    }
+    Ok(Material {
+        offset: Some(timeline.offset),
+        cuts: timeline.cuts,
+        timeline: ghrender::with_range_start(timeline.markers, Some(request.range)),
+        launches: Some(1.0),
+        segments: Some(picked.len() as f64),
+        frames: Some(f64::from(written)),
+        ..material
+    })
+}
+
+/// Остатки неудачного рендера копиями: части и списки в папке задания, папки копий в
+/// моде. Не удалилось — уберёт конец задания.
+fn remove_parts(job_dir: &Path, mod_job_dir: &Path, copies: usize) {
+    for entry in fs::read_dir(job_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("video") || name.starts_with("audio") || name.ends_with(".ffconcat") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    for k in 0..copies {
+        let _ = remove_within_zone(mod_job_dir, &mod_job_dir.join(format!("p{k}")));
+    }
 }
 
 /// Корень пути (`path.parse(path.resolve(p)).root`) без учёта регистра.
@@ -455,17 +565,42 @@ impl Drop for FfmpegPump {
     }
 }
 
-/// Насос кадров: FFmpeg запускается по первому кадру (его размер и формат).
+/// Кадры из трубы в FFmpeg своим потоком: чтение трубы ждёт игру, а цикл журнала ждать не
+/// должен (отмена, застой, выход игры).
+struct PipeReader {
+    frames: Arc<AtomicU32>,
+    thread: JoinHandle<(Box<dyn Encoder>, Result<(), DemoError>)>,
+}
+
+/// Насос кадров: FFmpeg запускается по первому кадру (его размер и формат) или по строке
+/// `PIPE` журнала.
 struct Pump<'a> {
     spawn: &'a SpawnEncoder,
     encoder: Option<Box<dyn Encoder>>,
     expected: (u32, u32),
     format: Option<(u16, u16, &'static str)>,
     written: u32,
+    /// Труба кадров, пока игра её не открыла (до строки `PIPE`).
+    pipe: Option<FramePipe>,
+    /// Поток чтения трубы (после строки `PIPE`).
+    reader: Option<PipeReader>,
+    /// Кадры трубы кодирует сразу итоговый кодировщик ([`RenderRequest::direct`]) в `video.mp4`.
+    direct: bool,
+}
+
+/// Видео насоса: промежуточное `video.mkv` или итоговое `video.mp4`. У Matroska метки времени в
+/// миллисекундах — после переноса потока в MP4 средняя частота кадров уже не ровно 60/1.
+fn pump_video(video: &Path, direct: bool) -> PathBuf {
+    if direct {
+        video.with_extension("mp4")
+    } else {
+        video.to_path_buf()
+    }
 }
 
 impl Pump<'_> {
-    fn start_args(info: &TgaInfo, fps: u32, video: &Path) -> Vec<String> {
+    /// `codec` — аргументы итогового кодировщика; нет — промежуточный H.264.
+    fn start_args(info: &TgaInfo, fps: u32, video: &Path, codec: Option<&[String]>) -> Vec<String> {
         let mut args: Vec<String> = [
             "-hide_banner",
             "-loglevel",
@@ -489,21 +624,177 @@ impl Pump<'_> {
         if !info.top_down {
             args.extend(["-vf".into(), "vflip".into()]);
         }
-        for item in [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "14",
-            "-pix_fmt",
-            "yuv420p",
-            "-y",
-        ] {
-            args.push(item.to_owned());
+        let mut output = match codec {
+            Some(codec) => codec.to_vec(),
+            None => [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "14",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        // NV12 мода — уже формат кодировщика (BT.709, 16..235): цвет FFmpeg не пересчитывает,
+        // кодировщик берёт кадр как есть, а метки говорят плееру, как его показывать.
+        if info.pix_fmt == "nv12" {
+            let tags = [
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+            ]
+            .map(str::to_owned);
+            let input = args.iter().position(|arg| arg == "-i").unwrap_or(0);
+            args.splice(input..input, tags.iter().cloned());
+            if let Some(at) = output.iter().position(|arg| arg == "-pix_fmt")
+                && let Some(value) = output.get_mut(at + 1)
+            {
+                *value = "nv12".to_owned();
+            }
+            output.extend(tags);
         }
+        args.extend(output);
+        args.push("-y".to_owned());
         args.push(video.to_string_lossy().into_owned());
         args
+    }
+
+    /// Строка `PIPE` журнала (перед первым кадром): дальше в трубе кадры подряд, строки сверху
+    /// вниз — BGRX (`bits=32`) или NV12 с видеокарты (`bits=12 format=nv12`). Размер сверяется,
+    /// как у первого TGA; FFmpeg и поток чтения стартуют здесь.
+    fn read_pipe(
+        &mut self,
+        pipe: FramePipe,
+        layout: &Fields,
+        fps: u32,
+        video: &Path,
+        ffmpeg: &Path,
+        codec: Option<&[String]>,
+    ) -> Result<(), DemoError> {
+        let size = (layout.number("width"), layout.number("height"));
+        if size != (f64::from(self.expected.0), f64::from(self.expected.1)) {
+            return Err(DemoError {
+                message: format!(
+                    "Игра дала кадр {}x{}",
+                    number_to_string(size.0),
+                    number_to_string(size.1)
+                ),
+                ..DemoError::new("RESOLUTION_LIMITED")
+                    .with_details(json!({"width": js_number(size.0), "height": js_number(size.1)}))
+            });
+        }
+        let (Ok(width), Ok(height)) = (
+            u16::try_from(self.expected.0),
+            u16::try_from(self.expected.1),
+        ) else {
+            return Err(with_message("RENDER_FAILED", "Кадр больше 65535"));
+        };
+        let pixels = usize::from(width) * usize::from(height);
+        let (bpp, pix_fmt, bytes) =
+            match (layout.get("bits"), layout.get("format"), layout.get("rows")) {
+                (Some("32"), None | Some("bgrx"), Some("topdown")) => (32, "bgr0", pixels * 4),
+                (Some("12"), Some("nv12"), Some("topdown"))
+                    if width % 2 == 0 && height % 2 == 0 =>
+                {
+                    (12, "nv12", pixels * 3 / 2)
+                }
+                _ => {
+                    return Err(with_message(
+                        "RENDER_FAILED",
+                        "Незнакомый формат кадров трубы",
+                    ));
+                }
+            };
+        let info = TgaInfo {
+            width,
+            height,
+            bpp,
+            pix_fmt,
+            top_down: true,
+            offset: 0,
+            bytes,
+            complete: true,
+        };
+        let video = pump_video(video, codec.is_some());
+        let mut encoder = (self.spawn)(ffmpeg, &Self::start_args(&info, fps, &video, codec))?;
+        let mut file = pipe
+            .into_reader()
+            .map_err(|error| with_message("RENDER_FAILED", format!("Труба кадров: {error}")))?;
+        let frames = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&frames);
+        let thread = thread::spawn(move || {
+            let mut frame = vec![0u8; info.bytes];
+            let result = loop {
+                match file.read_exact(&mut frame) {
+                    Ok(()) => {}
+                    // Игра закрыла трубу (вышла); хвост неполного кадра не нужен.
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break Ok(()),
+                    Err(error) => {
+                        break Err(with_message(
+                            "RENDER_FAILED",
+                            format!("Труба кадров: {error}"),
+                        ));
+                    }
+                }
+                if let Err(error) = encoder.write(&frame) {
+                    break Err(error);
+                }
+                counter.fetch_add(1, Ordering::Relaxed);
+            };
+            // Труба закрывается здесь: игра, которая ещё пишет, получит ошибку записи и выйдет.
+            (encoder, result)
+        });
+        self.direct = codec.is_some();
+        self.format = Some((width, height, pix_fmt));
+        self.reader = Some(PipeReader { frames, thread });
+        Ok(())
+    }
+
+    /// Сколько кадров трубы уже в FFmpeg.
+    fn sync_pipe(&mut self) {
+        if let Some(reader) = &self.reader {
+            self.written = reader.frames.load(Ordering::Relaxed);
+        }
+    }
+
+    /// Конец чтения трубы: кодировщик возвращается насосу, ответ — чем кончил поток. Поток
+    /// кончает, когда игра закрыла трубу (вышла) или кадр не принял FFmpeg. `wait` — сколько его
+    /// ждать (труба ещё открыта или FFmpeg завис); не дождались — ошибка: поток остаётся сам по
+    /// себе со своим FFmpeg, и ни повторять рендер, ни считать видео готовым нельзя.
+    fn join_reader(&mut self, wait: Option<Duration>) -> Result<(), DemoError> {
+        let Some(reader) = self.reader.take() else {
+            return Ok(());
+        };
+        if let Some(wait) = wait {
+            let until = Instant::now() + wait;
+            while !reader.thread.is_finished() {
+                if Instant::now() >= until {
+                    return Err(with_message(
+                        "RENDER_FAILED",
+                        "Поток трубы кадров не закончил",
+                    ));
+                }
+                thread::sleep(POLL);
+            }
+        }
+        let joined = reader.thread.join();
+        self.written = reader.frames.load(Ordering::Relaxed);
+        match joined {
+            Ok((encoder, result)) => {
+                self.encoder = Some(encoder);
+                result
+            }
+            Err(_) => Err(with_message("RENDER_FAILED", "Поток трубы кадров упал")),
+        }
     }
 
     /// `pumpFrame`: кадр игры → FFmpeg. Окно больше рабочего стола игра обрезает (масштаб
@@ -526,7 +817,10 @@ impl Pump<'_> {
                             .with_details(json!({"width": size.0, "height": size.1}))
                     });
                 }
-                self.encoder = Some((self.spawn)(ffmpeg, &Self::start_args(info, fps, video))?);
+                self.encoder = Some((self.spawn)(
+                    ffmpeg,
+                    &Self::start_args(info, fps, video, None),
+                )?);
                 self.format = Some((info.width, info.height, info.pix_fmt));
             }
             Some((width, height, pix_fmt)) => {
@@ -550,13 +844,16 @@ impl Pump<'_> {
 
 // ---------------------------------------------------------------- журнал
 
-/// Журнал `-ghrender`: первая строка, `DONE`, строки `SEGMENT` и `TIMER`.
+/// Журнал `-ghrender`: первая строка, `DONE`, строки `SEGMENT`, `TIMER` и `SCALE`; `PIPE` — пока
+/// её не забрал насос.
 #[derive(Default)]
 struct Journal {
     first: Option<String>,
     done: Option<Fields>,
+    pipe: Option<Fields>,
     segments: Vec<Fields>,
     timers: Vec<Fields>,
+    scales: Vec<Fields>,
 }
 
 /// Чтение `ghrender.log` с места, где остановились (строки — latin1).
@@ -593,6 +890,184 @@ impl LogReader {
     }
 }
 
+/// Где цикл журнала одной игры ([`GhostingAdapter::watch_step`]).
+struct Follow {
+    log: LogReader,
+    journal: Journal,
+    failure: Option<DemoError>,
+    /// Следующий кадр-файл.
+    frame: u32,
+    segment: Option<SegmentProgress>,
+    last_activity: Instant,
+}
+
+impl Follow {
+    fn new(watch: &Watch) -> Follow {
+        Follow {
+            log: LogReader {
+                file: watch.mod_job_dir.join("ghrender.log"),
+                pos: 0,
+                rest: Vec::new(),
+            },
+            journal: Journal::default(),
+            failure: None,
+            frame: 0,
+            segment: None,
+            last_activity: watch.started,
+        }
+    }
+}
+
+/// Итог круга цикла журнала: игра всё отдала (`done`); `consumed` — следующий круг без паузы.
+struct Step {
+    done: bool,
+    consumed: bool,
+}
+
+/// Прогресс рендера не чаще [`REPORT`]; `force` — всегда.
+fn report(
+    request: &RenderRequest,
+    last: &mut Option<Instant>,
+    force: bool,
+    written: u32,
+    frames_total: f64,
+    segment: Option<SegmentProgress>,
+) {
+    let now = Instant::now();
+    if !force && last.is_some_and(|at| now.duration_since(at) < REPORT) {
+        return;
+    }
+    *last = Some(now);
+    (request.on_progress)(&RenderProgress {
+        fraction: (f64::from(written) / frames_total.max(1.0)).min(0.999),
+        segment,
+        message: None,
+    });
+}
+
+// ---------------------------------------------------------------- копии
+
+/// Наибольшее число копий: 4 копии почти не быстрее 3 (замер 1440p60, NVENC).
+const MAX_COPIES: usize = 3;
+/// Потоков процессора на копию игры.
+const CPUS_PER_COPY: usize = 6;
+/// Свободной памяти на копию игры.
+const RAM_PER_COPY: u64 = 3 * 1024 * 1024 * 1024;
+/// Видео на копию не короче двух минут: запуск игры стоит десятки секунд.
+const SECONDS_PER_COPY: f64 = 120.0;
+
+/// Сколько копий игры рендерят разом. `forced` ([`GhostingAdapter::with_copies`]) — без правил
+/// железа и длины, не больше записей. Иначе нужен кодировщик видеокарты (`hw_encoder`: без него
+/// промежуточное libx264 и так грузит процессор) и наименьшее из: 3, потоки/6, свободная память/3
+/// ГиБ (не узнать — одна), видео по 2 минуты на копию, записи.
+pub fn copies_for(
+    forced: Option<usize>,
+    hw_encoder: bool,
+    cpus: usize,
+    free_ram: Option<u64>,
+    frames_total: f64,
+    fps: f64,
+    picked: usize,
+) -> usize {
+    if let Some(forced) = forced {
+        return forced.min(picked).max(1);
+    }
+    if !hw_encoder {
+        return 1;
+    }
+    let ram = free_ram.map_or(1, |bytes| (bytes / RAM_PER_COPY) as usize);
+    let length = (frames_total / (fps * SECONDS_PER_COPY)).floor();
+    let length = if length.is_finite() && length > 0.0 {
+        length as usize
+    } else {
+        0
+    };
+    MAX_COPIES
+        .min(cpus / CPUS_PER_COPY)
+        .min(ram)
+        .min(length)
+        .min(picked)
+        .max(1)
+}
+
+/// [`copies_for`] на этом компьютере: и рендер, и оценка его времени.
+pub fn copies_here(
+    forced: Option<usize>,
+    hw_encoder: bool,
+    frames_total: f64,
+    fps: f64,
+    picked: usize,
+) -> usize {
+    copies_for(
+        forced,
+        hw_encoder,
+        thread::available_parallelism().map_or(1, NonZeroUsize::get),
+        free_ram(),
+        frames_total,
+        fps,
+        picked,
+    )
+}
+
+/// Свободная физическая память, байт.
+#[cfg(windows)]
+fn free_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: структура своя, её размер — в `dwLength`.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+}
+
+#[cfg(not(windows))]
+fn free_ram() -> Option<u64> {
+    None
+}
+
+/// Итоговый кодировщик — на видеокарте (NVENC, Quick Sync, AMF).
+fn hw_encoder(codec: &[String]) -> bool {
+    codec
+        .iter()
+        .any(|arg| ["_nvenc", "_qsv", "_amf"].iter().any(|hw| arg.contains(hw)))
+}
+
+/// Копия игры при рендере несколькими: свои записи, папка в моде, труба и видео.
+struct Part<'a> {
+    pump: Pump<'a>,
+    follow: Follow,
+    /// Папка копии в моде (`-ghrender_out`).
+    dir: PathBuf,
+    video: PathBuf,
+    /// Записи копии в `picked`.
+    span: std::ops::Range<usize>,
+    frames: f64,
+    started: Instant,
+    done: bool,
+}
+
+/// Ждать, пока потоки чтения труб всех копий кончат (трубы закрываются с играми); `false` — не
+/// дождались.
+fn readers_done(parts: &[Part], wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        let open = parts.iter().any(|part| {
+            part.pump
+                .reader
+                .as_ref()
+                .is_some_and(|reader| !reader.thread.is_finished())
+        });
+        if !open {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
+}
+
 // ---------------------------------------------------------------- адаптер
 
 /// Профиль для оценки времени ([`crate::estimate::Input`]).
@@ -610,6 +1085,8 @@ pub struct GhostingAdapter {
     spawn: Box<SpawnEncoder>,
     first_line: Duration,
     stall: Duration,
+    /// Число копий игры вместо [`copies_for`] по железу ([`Self::with_copies`]).
+    copies: Option<usize>,
 }
 
 /// Что видит цикл журнала.
@@ -630,6 +1107,7 @@ impl GhostingAdapter {
             spawn: Box::new(FfmpegPump::spawn),
             first_line: FIRST_LINE,
             stall: STALL,
+            copies: None,
         }
     }
 
@@ -647,6 +1125,13 @@ impl GhostingAdapter {
     pub fn with_timeouts(mut self, first_line: Duration, stall: Duration) -> GhostingAdapter {
         self.first_line = first_line;
         self.stall = stall;
+        self
+    }
+
+    /// Столько копий игры, сколько дадут Windows, труба кадров и записи, без правил железа и
+    /// длины (тесты, живая проверка).
+    pub fn with_copies(mut self, copies: usize) -> GhostingAdapter {
+        self.copies = Some(copies);
         self
     }
 
@@ -674,6 +1159,11 @@ impl GhostingAdapter {
         self.game.reset_mute(&Self::reset_launch)
     }
 
+    /// Мод отдаёт кадры в трубу (`-ghrender_pipe`).
+    fn pipe_supported(install: &Path) -> bool {
+        ghrender::client_caps(&install.join(MOD)).is_ok_and(|caps| caps.pipe)
+    }
+
     /// `estimateProfile(item, range, fps)`: один запуск игры; без `-ghrender` рендера нет.
     pub fn estimate_profile(
         &self,
@@ -681,8 +1171,12 @@ impl GhostingAdapter {
         range: Option<source_render::Range>,
         fps: f64,
     ) -> EstimateProfile {
+        let piped = self
+            .game
+            .install_path()
+            .is_some_and(|install| Self::pipe_supported(&install));
         EstimateProfile {
-            key: PROFILE,
+            key: if piped { PIPE_PROFILE } else { PROFILE },
             launches: 1.0,
             segments: plan_segments(&item.segments, range, fps).picked.len() as f64,
         }
@@ -899,47 +1393,61 @@ impl GhostingAdapter {
             expected: (width, height),
             format: None,
             written: 0,
+            pipe: None,
+            reader: None,
+            direct: false,
         };
 
         self.game.snapshot(active, Map::new())?;
         let mod_job_dir = game_render::make_render_dir(&render_root(install), &id8)?;
         active.mod_job_dir = Some(mod_job_dir.clone());
         let config = config_for(request, &mod_job_dir, &id8)?;
-        let unmute_all = active.muted;
         let exe_text = exe.to_string_lossy();
-        let args = ghrender::game_arguments(&GameArgs {
-            width,
-            height,
-            fps,
-            keyhud: request.keyhud,
-            integrity: request.integrity,
-            playlist,
-            out: &out,
-            segments: segments.as_deref(),
-            config: &config,
-        });
         let windows = self.game.windows();
-        let make_start = |use_opengl: bool| -> crate::render_host::StartRequest {
+        let reset_line = command_line(&exe_text, &reset_arguments(&format!("{out}/reset.log")));
+        // `reset` — помощник сам снимает mute после игры (у копий — нет, см. `start_copy`).
+        let make_start = |use_opengl: bool,
+                          out: &str,
+                          segments: Option<&str>,
+                          pipe: Option<&str>,
+                          unmute_all: bool,
+                          reset: bool,
+                          lead: bool|
+         -> StartRequest {
+            let args = ghrender::game_arguments(&GameArgs {
+                width,
+                height,
+                fps,
+                keyhud: request.keyhud,
+                integrity: request.integrity,
+                playlist,
+                out,
+                segments,
+                lead,
+                config: &config,
+                pipe,
+            });
             if windows {
-                crate::render_host::StartRequest {
+                StartRequest {
                     exe: exe.to_path_buf(),
                     cwd: install.to_path_buf(),
                     command_line: command_line(&exe_text, &args),
-                    args: args.clone(),
+                    args,
                     mute: true,
                     unmute_all,
-                    reset_command_line: command_line(
-                        &exe_text,
-                        &reset_arguments(&format!("{out}/reset.log")),
-                    ),
+                    reset_command_line: if reset {
+                        reset_line.clone()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 }
             } else {
-                crate::render_host::StartRequest {
+                StartRequest {
                     exe: exe.to_path_buf(),
                     cwd: install.to_path_buf(),
                     command_line: command_line(&exe_text, &args),
-                    args: args.clone(),
+                    args,
                     virtual_screen: Some((width, height)),
                     mute: false,
                     unmute_all: false,
@@ -949,52 +1457,177 @@ impl GhostingAdapter {
                 }
             }
         };
-        let start = make_start(false);
-        let pid = self
-            .game
-            .start_host(active, &start, windows && unmute_all)?;
-        // Таймауты — от запуска игры.
-        let started = Instant::now();
-        self.game.logger().info(&format!(
-            "[demo] Ghosting -ghrender: PID {pid}, {width}x{height}@{fps}, записи {}",
-            segments.as_deref().unwrap_or("все")
-        ));
-        let watch = Watch {
-            mod_job_dir: &mod_job_dir,
-            video: &video,
-            frames_total,
-            count: picked.len(),
-            started,
+        // Кадры — в трубу, если мод её знает; не создалась или не заработала — файлами, как
+        // раньше. Игра запускается заново не больше раза на причину: труба, OpenGL (Linux).
+        let mut piped = Self::pipe_supported(install);
+        // Несколько копий игры разом — только трубой в итоговый кодировщик (Windows) и с модом,
+        // который умеет запись-разгон: иначе на стыках копий HUD играет стартовые анимации.
+        let lead = ghrender::client_caps(&install.join(MOD)).is_ok_and(|caps| caps.lead);
+        let copies = match request.direct {
+            Some(codec) if windows && piped && lead => copies_here(
+                self.copies,
+                hw_encoder(codec),
+                frames_total,
+                f64::from(fps),
+                picked.len(),
+            ),
+            _ => 1,
         };
-        let journal = match self.watch_ghrender(request, active, &mut pump, &watch) {
-            Ok(journal) => journal,
-            Err(err)
-                if !windows
-                    && err.code == "GHRENDER_UNSUPPORTED"
-                    && pump.written == 0
-                    && !mod_job_dir.join("ghrender.log").exists()
-                    && has_linux_opengl_lib(install) =>
-            {
+        if copies > 1 {
+            active.after_copies = Some(StartRequest {
+                reset_only: true,
+                exe: exe.to_path_buf(),
+                cwd: install.to_path_buf(),
+                command_line: reset_line.clone(),
+                reset_exe: Some(exe.to_path_buf()),
+                reset_command_line: reset_line.clone(),
+                mute: false,
+                ..StartRequest::default()
+            });
+            let start = |out: &str, segments: &str, pipe: &str, lead: bool| {
+                make_start(false, out, Some(segments), Some(pipe), true, false, lead)
+            };
+            let mut parts = Vec::new();
+            let error = match self.render_parallel(
+                request,
+                active,
+                &mut parts,
+                &mod_job_dir,
+                picked,
+                frames_total,
+                copies,
+                &start,
+            ) {
+                Ok(material) => return Ok(material),
+                Err(error) => error,
+            };
+            let cancelled = self.game.cancelled(request.cancel) || error.code == "CANCELLED";
+            self.game.stop_copies(active, false);
+            // Игры закрыты — трубы тоже. Поток, который не кончил, остаётся со своим FFmpeg:
+            // повторять нельзя (как у одной копии). Mute тогда снимет конец задания.
+            if !readers_done(&parts, EXIT_WAIT) || cancelled {
+                return Err(error);
+            }
+            drop(parts);
+            self.game.logger().warn(&format!(
+                "[demo] Ghosting -ghrender: параллельный рендер не удался ({}: {}) — повторяю одной копией",
+                error.code, error.message
+            ));
+            // Mute копий снимет сброс одной копии: её заглушённые до неё сессии — свои.
+            active.after_copies = None;
+            remove_parts(request.job_dir, &mod_job_dir, copies);
+        }
+        let mut use_opengl = false;
+        let (journal, started) = loop {
+            if piped && pump.pipe.is_none() {
+                match FramePipe::create(request.job_dir, &id8) {
+                    Ok(pipe) => pump.pipe = Some(pipe),
+                    Err(error) => {
+                        self.game.logger().warn(&format!(
+                            "[demo] Ghosting -ghrender: труба кадров не создана ({error}) — кадры файлами"
+                        ));
+                        piped = false;
+                    }
+                }
+            }
+            // Mute прошлой попытки — свой.
+            let unmute_all = active.muted;
+            let pipe = pump.pipe.as_ref().map(FramePipe::path);
+            let with_pipe = pipe.is_some();
+            let start = make_start(
+                use_opengl,
+                &out,
+                segments.as_deref(),
+                pipe,
+                unmute_all,
+                true,
+                false,
+            );
+            let pid = self
+                .game
+                .start_host(active, &start, windows && unmute_all)?;
+            // Таймауты — от запуска игры.
+            let started = Instant::now();
+            self.game.logger().info(&format!(
+                "[demo] Ghosting -ghrender{}: PID {pid}, {width}x{height}@{fps}, записи {}{}",
+                if use_opengl { " (OpenGL)" } else { "" },
+                segments.as_deref().unwrap_or("все"),
+                if with_pipe {
+                    ", кадры в трубу"
+                } else {
+                    ""
+                }
+            ));
+            let watch = Watch {
+                mod_job_dir: &mod_job_dir,
+                video: &video,
+                frames_total,
+                count: picked.len(),
+                started,
+            };
+            let error = match self.watch_ghrender(request, active, &mut pump, &watch) {
+                Ok(journal) => break (journal, started),
+                Err(error) => error,
+            };
+            pump.sync_pipe();
+            let blank = pump.written == 0;
+            // Поток трубы уже кончил, а игра ещё жива: кадр не принял FFmpeg — причина у него.
+            let cause = pump
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.thread.is_finished())
+                .then(|| pump.join_reader(None).err())
+                .flatten();
+            // Linux: Vulkan (DXVK) не стартовал — игра вышла или молчит, журнала нет.
+            let retry_opengl = !windows
+                && !use_opengl
+                && error.code == "GHRENDER_UNSUPPORTED"
+                && blank
+                && !mod_job_dir.join("ghrender.log").exists()
+                && has_linux_opengl_lib(install);
+            // Мод не открыл трубу или не смог в неё писать с первого кадра.
+            let retry_files = with_pipe && error.code == "PIPE_FAILED" && blank && cause.is_none();
+            let retry = retry_opengl || retry_files;
+            // Игра закрывается раньше, чем ждать поток трубы: он читает, пока она открыта. Перед
+            // новым запуском mute не сбрасывается: его снимет конец задания.
+            self.game.stop_host(active, !retry);
+            let late = pump.join_reader(Some(EXIT_WAIT)).err();
+            if !retry || late.is_some() {
+                // Игра жалуется на трубу и тогда, когда её бросил поток чтения: причина — у него.
+                return Err(match cause.or(late) {
+                    Some(cause) if error.code == "PIPE_FAILED" => cause,
+                    None if error.code == "PIPE_FAILED" => {
+                        with_message("RENDER_FAILED", error.message)
+                    }
+                    _ => error,
+                });
+            }
+            if retry_files {
+                self.game.logger().warn(&format!(
+                    "[demo] Ghosting -ghrender: труба кадров не заработала ({}) — повторяю рендер файлами",
+                    error.message
+                ));
+                piped = false;
+                pump.pipe = None;
+                // Журнал неудачной попытки: новая игра создаёт его не сразу, и лаунчер прочёл бы
+                // в нём прежний отказ.
+                match fs::remove_file(mod_job_dir.join("ghrender.log")) {
+                    Err(cause) if cause.kind() != io::ErrorKind::NotFound => {
+                        return Err(with_message("RENDER_FAILED", error.message));
+                    }
+                    _ => {}
+                }
+            } else {
                 self.game.logger().warn(
                     "[demo] Ghosting -ghrender: Vulkan (DXVK) не стартовал — повторяю рендер через OpenGL",
                 );
-                self.game.stop_host(active, true);
-                let retry_start = make_start(true);
-                let retry_pid = self.game.start_host(active, &retry_start, false)?;
-                let retry_watch = Watch {
-                    mod_job_dir: &mod_job_dir,
-                    video: &video,
-                    frames_total,
-                    count: picked.len(),
-                    started: Instant::now(),
-                };
-                self.game.logger().info(&format!(
-                    "[demo] Ghosting -ghrender (OpenGL): PID {retry_pid}, {width}x{height}@{fps}, записи {}",
-                    segments.as_deref().unwrap_or("все")
-                ));
-                self.watch_ghrender(request, active, &mut pump, &retry_watch)?
+                use_opengl = true;
             }
-            Err(err) => return Err(err),
+            // Ни кадра не ушло: насос начинает заново (FFmpeg неудачной попытки гасится).
+            pump.encoder = None;
+            pump.format = None;
+            pump.written = 0;
+            pump.direct = false;
         };
         // Игра после DONE выходит сама; не вышла — её закроет задание. Mute снимает перезапуск.
         let until = Instant::now() + EXIT_WAIT;
@@ -1003,23 +1636,26 @@ impl GhostingAdapter {
             thread::sleep(Duration::from_millis(50));
         }
         self.game.stop_host(active, true);
+        // Кадры шли трубой: игра закрыта — труба тоже, поток дочитывает последние кадры. Срок —
+        // на случай, если трубу держит ещё кто-то или FFmpeg завис: иначе ждали бы вечно.
+        let from_pipe = piped && pump.pipe.is_none();
+        pump.join_reader(Some(STALL))?;
         let written = pump.written;
         let encoder = pump
             .encoder
             .take()
             .ok_or_else(|| with_message("RENDER_FAILED", "Игра не дала ни одного кадра"))?;
         encoder.finish()?;
-        let done = journal.done.unwrap_or_default();
+        let done = journal.done.clone().unwrap_or_default();
         let field = |key: &str| done.get(key).unwrap_or("undefined").to_owned();
         let logger = self.game.logger();
-        let wav = mod_job_dir.join("audio.wav");
-        let mut audio = None;
-        if request.audio && done.get("audio") == Some("audio.wav") && wav.exists() {
-            let target = request.job_dir.join("audio.wav");
-            move_file(&wav, &target)
-                .map_err(|error| with_message("JOB_FAILED", error.to_string()))?;
-            audio = Some(target.to_string_lossy().into_owned());
-        } else if request.audio {
+        let audio = take_audio(
+            request,
+            &done,
+            &mod_job_dir,
+            &request.job_dir.join("audio.wav"),
+        )?;
+        if audio.is_none() && request.audio {
             logger.warn(&format!(
                 "[demo] Ghosting -ghrender: звука нет (audio={}) — экспорт без звука",
                 field("audio")
@@ -1037,47 +1673,311 @@ impl GhostingAdapter {
             field("data"),
             number_to_string(math_round(started.elapsed().as_secs_f64()))
         ));
-        let mut t = 0.0;
-        let starts: Vec<f64> = request
-            .item
-            .segments
-            .iter()
-            .map(|segment| {
-                let start = t;
-                t += segment.duration().filter(|d| *d > 0.0).unwrap_or(0.0);
-                start
+        material_of(
+            request,
+            picked,
+            segments.as_deref(),
+            &journal,
+            written,
+            Material {
+                audio,
+                profile: Some(if from_pipe { PIPE_PROFILE } else { PROFILE }.to_owned()),
+                direct: pump.direct,
+                ..Material::new(Source::Video(
+                    pump_video(&video, pump.direct)
+                        .to_string_lossy()
+                        .into_owned(),
+                ))
+            },
+        )
+    }
+
+    /// Рендер несколькими копиями игры разом: у каждой — свой кусок записей подряд, своя папка
+    /// в моде (`p<k>`), труба и итоговое видео `video-<k>.mp4`; материал — списки concat частей
+    /// `video.ffconcat` и `audio.ffconcat`. Ошибка — копии остаются в `active.copies`, а их трубы —
+    /// в `parts`: закрывает и убирает их вызывающий.
+    #[allow(clippy::too_many_arguments)]
+    fn render_parallel<'a>(
+        &'a self,
+        request: &RenderRequest,
+        active: &mut Active,
+        parts: &mut Vec<Part<'a>>,
+        mod_job_dir: &Path,
+        picked: &[Picked],
+        frames_total: f64,
+        copies: usize,
+        start: &dyn Fn(&str, &str, &str, bool) -> StartRequest,
+    ) -> Result<Material, DemoError> {
+        let (fps, width, height) = (request.fps, request.width, request.height);
+        let id8 = job_id8(request.job_dir);
+        let whole = plan_segments(&request.item.segments, None, f64::from(fps))
+            .picked
+            .len();
+        let frames: Vec<f64> = picked.iter().map(|item| item.frames).collect();
+        let job_failed = |error: io::Error| with_message("JOB_FAILED", error.to_string());
+        let spans = ghrender::split_even(&frames, copies);
+        let count = spans.len();
+        for (k, span) in spans.into_iter().enumerate() {
+            let dir = mod_job_dir.join(format!("p{k}"));
+            fs::create_dir(&dir).map_err(job_failed)?;
+            let indexes: Vec<usize> = picked[span.clone()].iter().map(|item| item.index).collect();
+            // Копия не с начала сперва проигрывает запись перед своими, без кадров
+            // (`-ghrender_lead`): к её первому кадру HUD такой же, как у одной копии на этом месте.
+            let lead = span.start.checked_sub(1).map(|at| picked[at].index);
+            let segments = match lead {
+                Some(lead) => format!("{}-{}", lead + 1, indexes[indexes.len() - 1] + 1),
+                None => ghrender::segments_arg(&indexes, whole)
+                    .ok_or_else(|| with_message("RENDER_FAILED", "Копии достались все записи"))?,
+            };
+            let pipe = FramePipe::create(request.job_dir, &id8)
+                .map_err(|error| with_message("RENDER_FAILED", format!("Труба кадров: {error}")))?;
+            let launch = start(
+                &format!("{RENDER_DIR}/{id8}/p{k}"),
+                &segments,
+                pipe.path(),
+                lead.is_some(),
+            );
+            let pid = self.game.start_copy(active, &launch)?;
+            // Таймауты — от запуска игры.
+            let started = Instant::now();
+            let video = request.job_dir.join(format!("video-{k}.mkv"));
+            let part_frames = frames[span.clone()].iter().sum();
+            let follow = Follow::new(&Watch {
+                mod_job_dir: &dir,
+                video: &video,
+                frames_total: part_frames,
+                count: span.len(),
+                started,
+            });
+            self.game.logger().info(&format!(
+                "[demo] Ghosting -ghrender, копия {}/{count}: PID {pid}, {width}x{height}@{fps}, записи {segments}{}, кадры в трубу",
+                k + 1,
+                if lead.is_some() {
+                    " (первая — разгон, без кадров)"
+                } else {
+                    ""
+                }
+            ));
+            parts.push(Part {
+                pump: Pump {
+                    spawn: &*self.spawn,
+                    encoder: None,
+                    expected: (width, height),
+                    format: None,
+                    written: 0,
+                    pipe: Some(pipe),
+                    reader: None,
+                    direct: false,
+                },
+                follow,
+                dir,
+                video,
+                span,
+                frames: part_frames,
+                started,
+                done: false,
+            });
+        }
+        let segment_of = |parts: &[Part]| {
+            let seen: usize = parts.iter().map(|p| p.follow.journal.segments.len()).sum();
+            (seen > 0).then(|| SegmentProgress {
+                index: seen.min(picked.len()) as u32,
+                count: picked.len() as u32,
             })
-            .collect();
-        // Хвост после последнего кадра — до конца последней записи диапазона.
-        let total = picked.last().map_or(0.0, |item| item.end);
-        let timeline = ghrender::timeline_of(
-            &journal.segments,
-            &journal.timers,
-            f64::from(written),
-            f64::from(fps),
-            &starts,
-            total,
+        };
+        let written_of = |parts: &[Part]| parts.iter().map(|part| part.pump.written).sum::<u32>();
+        let mut last_report: Option<Instant> = None;
+        loop {
+            if self.game.cancelled(request.cancel) {
+                return Err(DemoError::new("CANCELLED"));
+            }
+            let mut consumed = false;
+            // Копия, которая всё отдала, дальше не смотрится: её вышедшая игра — не ошибка.
+            for (k, part) in parts.iter_mut().enumerate().filter(|(_, part)| !part.done) {
+                let watch = Watch {
+                    mod_job_dir: &part.dir,
+                    video: &part.video,
+                    frames_total: part.frames,
+                    count: part.span.len(),
+                    started: part.started,
+                };
+                let step = self.watch_step(
+                    request,
+                    active,
+                    Some(k),
+                    &mut part.pump,
+                    &watch,
+                    &mut part.follow,
+                    &mut |_, _| {},
+                )?;
+                part.done = step.done;
+                consumed |= step.consumed;
+            }
+            if parts.iter().all(|part| part.done) {
+                break;
+            }
+            report(
+                request,
+                &mut last_report,
+                false,
+                written_of(parts),
+                frames_total,
+                segment_of(parts),
+            );
+            if !consumed {
+                thread::sleep(POLL);
+            }
+        }
+        report(
+            request,
+            &mut last_report,
+            true,
+            written_of(parts),
+            frames_total,
+            segment_of(parts),
         );
-        // Без якорей SEGMENT материал диапазона считался бы с начала рана — клип не из того места.
-        if let Some(segments) = &segments
-            && timeline.markers.is_empty()
+        // Игры после DONE выходят сами; не вышли — их закроют задания. Mute снимает один
+        // беззвучный запуск после всех копий.
+        let until = Instant::now() + EXIT_WAIT;
+        let running = |active: &Active| {
+            (0..parts.len()).any(|k| {
+                active
+                    .host_at(Some(k))
+                    .is_some_and(|host| host.exit_code().is_none() && !host.closed())
+            })
+        };
+        while running(active) && Instant::now() < until {
+            for k in 0..parts.len() {
+                self.game.poll_at(active, Some(k));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.game.stop_copies(active, true);
+        // Срок — на случай, если трубу держит ещё кто-то или FFmpeg завис.
+        if !readers_done(parts, STALL) {
+            return Err(with_message(
+                "RENDER_FAILED",
+                "Поток трубы кадров не закончил",
+            ));
+        }
+        // Копия, у которой NV12 с видеокарты не сошёлся, шлёт BGRX: у её части другие метки
+        // цвета, а список без перекодирования берёт их у первой части.
+        if parts
+            .iter()
+            .any(|part| part.pump.format != parts[0].pump.format)
         {
             return Err(with_message(
                 "RENDER_FAILED",
-                format!("В журнале -ghrender нет строк SEGMENT для записей {segments}"),
+                "Копии дали кадры в разном формате",
             ));
         }
-        Ok(Material {
-            audio,
-            offset: Some(timeline.offset),
-            cuts: timeline.cuts,
-            timeline: ghrender::with_range_start(timeline.markers, Some(request.range)),
-            profile: Some(PROFILE.to_owned()),
-            launches: Some(1.0),
-            segments: Some(picked.len() as f64),
-            frames: Some(f64::from(written)),
-            ..Material::new(Source::Video(video.to_string_lossy().into_owned()))
-        })
+        let logger = self.game.logger();
+        let mut audio = Vec::new();
+        for (k, part) in parts.iter_mut().enumerate() {
+            part.pump.join_reader(None)?;
+            let encoder = part
+                .pump
+                .encoder
+                .take()
+                .ok_or_else(|| with_message("RENDER_FAILED", "Игра не дала ни одного кадра"))?;
+            encoder.finish()?;
+            if !part.pump.direct {
+                return Err(with_message(
+                    "RENDER_FAILED",
+                    format!("Копия {} дала кадры не трубой", k + 1),
+                ));
+            }
+            let done = part.follow.journal.done.clone().unwrap_or_default();
+            if done.number("frames") != f64::from(part.pump.written) {
+                logger.warn(&format!(
+                    "[demo] Ghosting -ghrender, копия {}: кадров {}, в журнале {}",
+                    k + 1,
+                    part.pump.written,
+                    done.get("frames").unwrap_or("undefined")
+                ));
+            }
+            let target = request.job_dir.join(format!("audio-{k}.wav"));
+            audio.push((take_audio(request, &done, &part.dir, &target)?, done));
+        }
+        let with_audio = audio.iter().filter(|(file, _)| file.is_some()).count();
+        if with_audio != 0 && with_audio != audio.len() {
+            return Err(with_message("RENDER_FAILED", "Звук есть не у всех копий"));
+        }
+        let with_audio = with_audio != 0;
+        if request.audio && !with_audio {
+            logger.warn(&format!(
+                "[demo] Ghosting -ghrender: звука нет (audio={}) — экспорт без звука",
+                audio[0].1.get("audio").unwrap_or("undefined")
+            ));
+        }
+
+        // Списки concat частей: итог читает их как одно видео и один звук, без склейки
+        // ([`Material::listed`]).
+        let fps_value = f64::from(fps);
+        let header = "ffconcat version 1.0\n".to_owned();
+        let (mut video_list, mut audio_list) = (header.clone(), header);
+        let mut offsets = Vec::with_capacity(parts.len());
+        let mut written = 0u32;
+        for (k, part) in parts.iter().enumerate() {
+            let duration = format!("duration {:.6}\n", f64::from(part.pump.written) / fps_value);
+            video_list += &format!("file 'video-{k}.mp4'\n{duration}");
+            audio_list += &format!("file 'audio-{k}.wav'\n{duration}");
+            offsets.push(f64::from(written));
+            written += part.pump.written;
+        }
+        let video_file = request.job_dir.join("video.ffconcat");
+        let audio_file = request.job_dir.join("audio.ffconcat");
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        fs::write(&video_file, video_list).map_err(job_failed)?;
+        if with_audio {
+            fs::write(&audio_file, audio_list).map_err(job_failed)?;
+        }
+        let each: Vec<String> = parts
+            .iter()
+            .map(|part| part.pump.written.to_string())
+            .collect();
+        logger.info(&format!(
+            "[demo] Ghosting -ghrender: {count} копии, {written} кадров ({}), {} с",
+            each.join(" + "),
+            number_to_string(math_round(parts[0].started.elapsed().as_secs_f64()))
+        ));
+
+        let segments: Vec<(&[Fields], f64)> = parts
+            .iter()
+            .zip(&offsets)
+            .map(|(part, by)| (part.follow.journal.segments.as_slice(), *by))
+            .collect();
+        let journal = Journal {
+            segments: ghrender::joined(&segments),
+            timers: parts
+                .iter()
+                .zip(&offsets)
+                .flat_map(|(part, by)| ghrender::shifted(&part.follow.journal.timers, *by))
+                .collect(),
+            scales: ghrender::joined_scales(
+                &parts
+                    .iter()
+                    .zip(&offsets)
+                    .map(|(part, by)| (part.follow.journal.scales.as_slice(), *by))
+                    .collect::<Vec<_>>(),
+            ),
+            ..Journal::default()
+        };
+        let indexes: Vec<usize> = picked.iter().map(|item| item.index).collect();
+        material_of(
+            request,
+            picked,
+            ghrender::segments_arg(&indexes, whole).as_deref(),
+            &journal,
+            written,
+            Material {
+                audio: with_audio.then(|| text(&audio_file)),
+                profile: Some(COPIES_PROFILE.to_owned()),
+                direct: true,
+                listed: true,
+                ..Material::new(Source::Video(text(&video_file)))
+            },
+        )
     }
 
     /// `watchGhrender(...)`: журнал и кадры. Первая строка — [`ghrender::PROTOCOL`], конец —
@@ -1089,136 +1989,201 @@ impl GhostingAdapter {
         pump: &mut Pump,
         watch: &Watch,
     ) -> Result<Journal, DemoError> {
-        let mut log = LogReader {
-            file: watch.mod_job_dir.join("ghrender.log"),
-            pos: 0,
-            rest: Vec::new(),
-        };
-        let mut journal = Journal::default();
-        let mut failure: Option<DemoError> = None;
-        let mut frame = 0u32;
-        let mut segment: Option<SegmentProgress> = None;
-        let mut last_activity = watch.started;
+        let mut follow = Follow::new(watch);
         let mut last_report: Option<Instant> = None;
-        let count = watch.count;
-        let mut read_log = |journal: &mut Journal,
-                            failure: &mut Option<DemoError>,
-                            segment: &mut Option<SegmentProgress>,
-                            last_activity: &mut Instant| {
-            let Some(lines) = log.lines() else {
-                return;
-            };
-            *last_activity = Instant::now();
-            for bytes in lines {
-                let parsed = (bytes.len() <= MAX_JOURNAL_LINE)
-                    .then(|| ghrender::parse_line(&latin1_string(&bytes)))
-                    .flatten();
-                let Some(line) = parsed else {
-                    continue;
-                };
-                self.journal_line(&line, journal, failure, segment, count);
-            }
-        };
-        let report = |force: bool,
-                      written: u32,
-                      segment: Option<SegmentProgress>,
-                      last: &mut Option<Instant>| {
-            let now = Instant::now();
-            if !force && last.is_some_and(|at| now.duration_since(at) < REPORT) {
-                return;
-            }
-            *last = Some(now);
-            (request.on_progress)(&RenderProgress {
-                fraction: (f64::from(written) / watch.frames_total.max(1.0)).min(0.999),
-                segment,
-                message: None,
-            });
-        };
-        let ffmpeg = &request.ffmpeg.ffmpeg;
         loop {
             if self.game.cancelled(request.cancel) {
                 return Err(DemoError::new("CANCELLED"));
             }
-            read_log(&mut journal, &mut failure, &mut segment, &mut last_activity);
-            if let Some(error) = failure.take() {
-                return Err(error);
+            let step = self.watch_step(
+                request,
+                active,
+                None,
+                pump,
+                watch,
+                &mut follow,
+                &mut |written, segment| {
+                    report(
+                        request,
+                        &mut last_report,
+                        false,
+                        written,
+                        watch.frames_total,
+                        segment,
+                    )
+                },
+            )?;
+            if step.done {
+                break;
             }
-            self.game.poll(active);
-            let mut consumed = false;
-            while frame_name(watch.mod_job_dir, frame).exists() {
-                Self::consume_ready(
-                    pump,
-                    &frame_name(watch.mod_job_dir, frame),
-                    request.fps,
-                    watch.video,
-                    ffmpeg,
-                )?;
-                frame += 1;
-                consumed = true;
-                last_activity = Instant::now();
-                report(false, pump.written, segment, &mut last_report);
-                if self.game.cancelled(request.cancel) {
-                    return Err(DemoError::new("CANCELLED"));
-                }
-            }
-            let now = Instant::now();
-            if let Some(done) = &journal.done {
-                // `!(frame < frames)`: и при frames=NaN.
-                if f64::from(frame).partial_cmp(&done.number("frames"))
-                    != Some(std::cmp::Ordering::Less)
-                {
-                    break;
-                }
-                // Кадры появляются атомарно; DONE раньше последнего кадра — подождать недолго.
-                if now.duration_since(last_activity) > EXIT_WAIT {
-                    self.game.logger().warn(&format!(
-                        "[demo] Ghosting -ghrender: DONE frames={}, а кадров {frame}",
-                        done.get("frames").unwrap_or("undefined")
-                    ));
-                    break;
-                }
-            } else {
-                if journal.first.is_none() && now.duration_since(watch.started) > self.first_line {
-                    return Err(with_message(
-                        "GHRENDER_UNSUPPORTED",
-                        "Нет журнала ghrender.log",
-                    ));
-                }
-                if let Some(code) = active.exit_code() {
-                    read_log(&mut journal, &mut failure, &mut segment, &mut last_activity);
-                    if let Some(error) = failure.take() {
-                        return Err(error);
-                    }
-                    // Вышла, не написав ни строки (у мода код 2: журнал не создать).
-                    if journal.first.is_none() {
-                        return Err(with_message(
-                            "GHRENDER_UNSUPPORTED",
-                            format!("Игра вышла без журнала (код {code})"),
-                        ));
-                    }
-                    if journal.done.is_none() {
-                        return Err(
-                            DemoError::new("GAME_EXITED").with_details(json!({"exitCode": code}))
-                        );
-                    }
-                    continue;
-                }
-                if active.host_closed() {
-                    return Err(with_message("RENDER_HOST_FAILED", "Помощник вышел"));
-                }
-                if now.duration_since(last_activity) > self.stall {
-                    return Err(DemoError::new("RENDER_TIMEOUT").with_details(json!({
-                        "framesDone": pump.written,
-                        "framesTotal": js_number(watch.frames_total),
-                    })));
-                }
-            }
-            if !consumed {
+            if !step.consumed {
                 thread::sleep(POLL);
             }
         }
-        report(true, pump.written, segment, &mut last_report);
-        Ok(journal)
+        report(
+            request,
+            &mut last_report,
+            true,
+            pump.written,
+            watch.frames_total,
+            follow.segment,
+        );
+        Ok(follow.journal)
+    }
+
+    /// Новые строки журнала игры.
+    fn read_log(&self, follow: &mut Follow, count: usize) {
+        let Some(lines) = follow.log.lines() else {
+            return;
+        };
+        follow.last_activity = Instant::now();
+        for bytes in lines {
+            let parsed = (bytes.len() <= MAX_JOURNAL_LINE)
+                .then(|| ghrender::parse_line(&latin1_string(&bytes)))
+                .flatten();
+            let Some(line) = parsed else {
+                continue;
+            };
+            self.journal_line(
+                &line,
+                &mut follow.journal,
+                &mut follow.failure,
+                &mut follow.segment,
+                count,
+            );
+        }
+    }
+
+    /// Один круг цикла журнала игры помощника `slot` ([`GameRender::poll_at`]): журнал, кадры,
+    /// конец, ошибки. `progress(кадров в FFmpeg, сегмент)` — когда кадров прибавилось.
+    #[allow(clippy::too_many_arguments)]
+    fn watch_step(
+        &self,
+        request: &RenderRequest,
+        active: &mut Active,
+        slot: Option<usize>,
+        pump: &mut Pump,
+        watch: &Watch,
+        follow: &mut Follow,
+        progress: &mut dyn FnMut(u32, Option<SegmentProgress>),
+    ) -> Result<Step, DemoError> {
+        let ffmpeg = &request.ffmpeg.ffmpeg;
+        self.read_log(follow, watch.count);
+        if let Some(error) = follow.failure.take() {
+            return Err(error);
+        }
+        self.game.poll_at(active, slot);
+        // Игра открыла трубу: дальше кадры идут через поток чтения.
+        if let Some(layout) = follow.journal.pipe.take()
+            && let Some(pipe) = pump.pipe.take()
+        {
+            pump.read_pipe(
+                pipe,
+                &layout,
+                request.fps,
+                watch.video,
+                ffmpeg,
+                request.direct,
+            )?;
+        }
+        if let Some(finished) = pump.reader.as_ref().map(|r| r.thread.is_finished()) {
+            let before = pump.written;
+            if finished {
+                // Труба закрыта (игра вышла) или кадр не принял FFmpeg.
+                pump.join_reader(None)?;
+            } else {
+                pump.sync_pipe();
+            }
+            if pump.written != before {
+                follow.last_activity = Instant::now();
+                progress(pump.written, follow.segment);
+            }
+        }
+        let mut consumed = false;
+        while frame_name(watch.mod_job_dir, follow.frame).exists() {
+            Self::consume_ready(
+                pump,
+                &frame_name(watch.mod_job_dir, follow.frame),
+                request.fps,
+                watch.video,
+                ffmpeg,
+            )?;
+            follow.frame += 1;
+            consumed = true;
+            follow.last_activity = Instant::now();
+            progress(pump.written, follow.segment);
+            if self.game.cancelled(request.cancel) {
+                return Err(DemoError::new("CANCELLED"));
+            }
+        }
+        let now = Instant::now();
+        let done = |consumed| {
+            Ok(Step {
+                done: true,
+                consumed,
+            })
+        };
+        if let Some(finished) = &follow.journal.done {
+            // `!(frame < frames)`: и при frames=NaN. Кадры файлами — `written` и есть `frame`.
+            if f64::from(pump.written).partial_cmp(&finished.number("frames"))
+                != Some(std::cmp::Ordering::Less)
+            {
+                return done(consumed);
+            }
+            // Кадры появляются атомарно; DONE раньше последнего кадра — подождать недолго.
+            if now.duration_since(follow.last_activity) > EXIT_WAIT {
+                self.game.logger().warn(&format!(
+                    "[demo] Ghosting -ghrender: DONE frames={}, а кадров {}",
+                    finished.get("frames").unwrap_or("undefined"),
+                    pump.written
+                ));
+                return done(consumed);
+            }
+        } else {
+            if follow.journal.first.is_none() && now.duration_since(watch.started) > self.first_line
+            {
+                return Err(with_message(
+                    "GHRENDER_UNSUPPORTED",
+                    "Нет журнала ghrender.log",
+                ));
+            }
+            if let Some(code) = active.host_at(slot).and_then(|host| host.exit_code()) {
+                self.read_log(follow, watch.count);
+                if let Some(error) = follow.failure.take() {
+                    return Err(error);
+                }
+                // Вышла, не написав ни строки (у мода код 2: журнал не создать).
+                if follow.journal.first.is_none() {
+                    return Err(with_message(
+                        "GHRENDER_UNSUPPORTED",
+                        format!("Игра вышла без журнала (код {code})"),
+                    ));
+                }
+                if follow.journal.done.is_none() {
+                    return Err(
+                        DemoError::new("GAME_EXITED").with_details(json!({"exitCode": code}))
+                    );
+                }
+                // DONE дочитан: следующий круг — сразу.
+                return Ok(Step {
+                    done: false,
+                    consumed: true,
+                });
+            }
+            if active.host_at(slot).is_some_and(|host| host.closed()) {
+                return Err(with_message("RENDER_HOST_FAILED", "Помощник вышел"));
+            }
+            if now.duration_since(follow.last_activity) > self.stall {
+                return Err(DemoError::new("RENDER_TIMEOUT").with_details(json!({
+                    "framesDone": pump.written,
+                    "framesTotal": js_number(watch.frames_total),
+                })));
+            }
+        }
+        Ok(Step {
+            done: false,
+            consumed,
+        })
     }
 
     /// Одна строка журнала.
@@ -1259,10 +2224,27 @@ impl GhostingAdapter {
             "TIMER" if journal.timers.len() < count * 4 + 16 => {
                 journal.timers.push(line.fields.clone())
             }
+            "SCALE" if journal.scales.len() <= count * 4 + 16 => {
+                // Потерянная строка возврата к 1 сдвинула бы всё время видео после неё.
+                if journal.scales.len() == count * 4 + 16 {
+                    self.game.logger().warn(
+                        "[demo] Ghosting -ghrender: строк SCALE больше, чем принимает журнал — \
+                         время видео после них может не сойтись",
+                    );
+                }
+                journal.scales.push(line.fields.clone())
+            }
             "WARN" => self
                 .game
                 .logger()
                 .warn(&format!("[demo] Ghosting -ghrender: {}", line.text)),
+            "PIPE" => {
+                // Формат кадров (BGRX или NV12 с видеокарты) — в журнал: от него зависит скорость.
+                self.game
+                    .logger()
+                    .info(&format!("[demo] Ghosting -ghrender: {}", line.text));
+                journal.pipe = Some(line.fields.clone());
+            }
             "DONE" => journal.done = Some(line.fields.clone()),
             "FAIL" if failure.is_none() => *failure = Some(ghrender::fail_error(line)),
             _ => {}

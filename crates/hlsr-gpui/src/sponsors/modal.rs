@@ -729,8 +729,8 @@ impl SponsorsModal {
             .into_any_element()
     }
 
-    /// `.sponsors-modal__cta`: подписка — розовая, донат — с золотой короной; нажатие
-    /// `scale(.97)` `--l-fast`.
+    /// `.sponsors-modal__cta`: кнопка доната — ярко-розовая, как была кнопка подписки (подписку
+    /// из окна убрали 06.12); нажатие `scale(.97)` `--l-fast`.
     fn cta(
         &self,
         key: &'static str,
@@ -742,35 +742,12 @@ impl SponsorsModal {
         let id: ElementId = ("sponsors-cta", usize::from(key == "donate")).into();
         let focus = focus_handle(&id, window, cx);
         let ring_on = focus_visible(&focus, window);
-        let subscribe = key == "subscribe";
-        let (glyph, label) = if subscribe {
-            ("fas fa-star", self.t("#L_SPONSORS_SUBSCRIBE"))
-        } else {
-            ("fas fa-crown", self.t("#L_SPONSORS_DONATE"))
-        };
-        let (strong, text, accent) = (
-            theme.color("l-border-strong"),
-            theme.color("l-text"),
-            theme.color("l-accent"),
-        );
+        let label = self.t("#L_SPONSORS_DONATE");
+        let accent = theme.color("l-accent");
         let radius = theme.len("l-radius-sm");
         let click = cx.listener(move |this, _, _, cx| this.support(key, cx));
-        let target = if subscribe {
-            "sponsors-subscribe"
-        } else {
-            "sponsors-donate"
-        };
         let press_id = child_id(&id, "press");
         let button = hover(id.clone(), Timing::fast(), move |t| {
-            let (bg, border, color) = if subscribe {
-                (
-                    mix(sponsor(1.), brightness(sponsor(1.), 1.08), t),
-                    gpui::transparent_black(),
-                    gpui::white(),
-                )
-            } else {
-                (mix(white(0.05), white(0.1), t), strong, text)
-            };
             let el = div()
                 .id(id)
                 .role(Role::Button)
@@ -782,27 +759,25 @@ impl SponsorsModal {
                 .h(u(40.))
                 .px(u(18.))
                 .border_1()
-                .border_color(border)
+                .border_color(gpui::transparent_black())
                 .rounded(u(radius))
-                .bg(bg)
-                .when(subscribe, |el| {
-                    el.shadow(vec![shadow(zoom, 0., 6., 22., 0., sponsor(0.32))])
-                })
+                .bg(mix(sponsor(1.), brightness(sponsor(1.), 1.08), t))
+                .shadow(vec![shadow(zoom, 0., 6., 22., 0., sponsor(0.32))])
                 .text_px(13.5, 16.)
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .text_color(color)
+                .text_color(gpui::white())
                 .track_focus(&focus)
                 .cursor_pointer()
                 .on_click(click)
-                .child(fa_glyph(glyph, 13.).when(!subscribe, |el| el.text_color(gold(1.))))
+                .child(fa_glyph("fas fa-crown", 13.))
                 .child(label)
                 .when(ring_on, |el| {
                     el.child(outline(zoom, radius, 2., 2., accent))
                 });
             press(press_id, Push::fast(0.97), el)
         });
-        crate::snap::target(target, button)
+        crate::snap::target("sponsors-donate", button)
     }
 
     /// Раздел: подпись с иконкой по центру, под ней записи; сверху — тонкий разделитель,
@@ -814,15 +789,9 @@ impl SponsorsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (glyph, label, tone) = match section.key {
-            "active" => ("fas fa-star", "#L_SPONSORS_ACTIVE", sponsor(1.)),
-            "donors" => ("fas fa-crown", "#L_SPONSORS_DONORS", gold(1.)),
-            _ => (
-                "fas fa-heart",
-                "#L_SPONSORS_PAST",
-                mix(theme.color("l-text-faint"), sponsor(1.), 0.55),
-            ),
-        };
+        // Разделы «Активные подписчики» и «Поддерживали раньше» убраны (решение владельца 06.12):
+        // остались только донаты.
+        let (glyph, label, tone) = ("fas fa-crown", "#L_SPONSORS_DONORS", gold(1.));
         let border = theme.color("l-modal-border");
         let clear = border.opacity(0.);
         let line = div()
@@ -857,11 +826,7 @@ impl SponsorsModal {
                 0.14,
                 mix(theme.color("l-text-dim"), tone, 0.45),
             ));
-        let body = match section.key {
-            "active" => self.people(&section.entries, theme, window, cx),
-            "donors" => self.donors(&section.entries, theme, window, cx),
-            _ => self.names(&section.entries, theme, window, cx),
-        };
+        let body = self.donors(&section.entries, theme, window, cx);
         div()
             .relative()
             .flex()
@@ -874,84 +839,6 @@ impl SponsorsModal {
             .child(title)
             .child(body)
             .into_any_element()
-    }
-
-    /// Подписчики: аватар и ник, без плашки — подсветка ника и есть украшение.
-    fn people(
-        &mut self,
-        entries: &[Entry],
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let zoom = zoom(window);
-        let accent = theme.color("l-accent");
-        let mut list = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .gap_x(u(8.))
-            .gap_y(u(6.));
-        for entry in entries {
-            let index = entry.index;
-            let id: ElementId = ("sponsors-person", index).into();
-            let avatar = self.avatar(
-                ("sponsors-person-frame", index).into(),
-                &entry.avatar,
-                &entry.initial,
-                &entry.frame_css,
-                34.,
-                false,
-                window,
-                cx,
-            );
-            let nick = Self::nick(
-                ("sponsors-person-nick", index).into(),
-                &entry.name,
-                &entry.nick_style,
-                &entry.nick_css,
-                entry.subscriber,
-                entry.anonymous,
-                15.,
-                theme,
-            );
-            let link = entry.link;
-            let title = entry.title.clone();
-            let focus = link.then(|| focus_handle(&id, window, cx));
-            let ring_on = focus.as_ref().is_some_and(|f| focus_visible(f, window));
-            let click = cx.listener(move |this, _, _, cx| this.activate("active", index, cx));
-            let person = hover(id.clone(), Timing::fast(), move |t| {
-                let t = if link { t } else { 0. };
-                div()
-                    .id(id)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(u(10.))
-                    .max_w(u(280.))
-                    .py(u(6.))
-                    .pl(u(6.))
-                    .pr(u(16.))
-                    .rounded_full()
-                    .bg(sponsor(0.1 * t))
-                    .child(avatar)
-                    .child(nick)
-                    .when(!title.is_empty(), |el| el.tip(title))
-                    .when_some(focus, |el, focus| {
-                        el.role(Role::Button)
-                            .button_text()
-                            .track_focus(&focus)
-                            .cursor_pointer()
-                            .on_click(click)
-                    })
-                    .when(ring_on, |el| el.child(outline(zoom, 999., 2., 2., accent)))
-            });
-            list = list.child(crate::snap::target(
-                SharedString::from(format!("sponsors-person-{index}")),
-                person,
-            ));
-        }
-        list.into_any_element()
     }
 
     /// Донаты, «царь горы»: трон на всю ширину, пьедестал (2-е и 3-е) — два в ряд, дальше по три
@@ -1159,80 +1046,6 @@ impl SponsorsModal {
                 .child(plate)
                 .into_any_element()
         }
-    }
-
-    /// Поддерживали раньше: обычные ники, без подсветки.
-    fn names(
-        &mut self,
-        entries: &[Entry],
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let zoom = zoom(window);
-        let (dim, text, faint, accent) = (
-            theme.color("l-text-dim"),
-            theme.color("l-text"),
-            theme.color("l-text-faint"),
-            theme.color("l-accent"),
-        );
-        let mut list = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .gap_x(u(22.))
-            .gap_y(u(6.))
-            .max_w(u(760.));
-        for entry in entries {
-            let index = entry.index;
-            let id: ElementId = ("sponsors-past", index).into();
-            let link = entry.link;
-            let anonymous = entry.anonymous;
-            let title = if entry.title.is_empty() {
-                entry.name.clone()
-            } else {
-                entry.title.clone()
-            };
-            let name = entry.name.clone();
-            let focus = link.then(|| focus_handle(&id, window, cx));
-            let ring_on = focus.as_ref().is_some_and(|f| focus_visible(f, window));
-            let click = cx.listener(move |this, _, _, cx| this.activate("past", index, cx));
-            list = list.child(hover(id.clone(), Timing::fast(), move |t| {
-                let t = if link { t } else { 0. };
-                div()
-                    .id(id)
-                    .relative()
-                    .min_w_0()
-                    .max_w(u(220.))
-                    .py(u(2.))
-                    .text_px(13.5, 20.)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .map(|el| {
-                        if anonymous {
-                            el.italic().text_color(faint)
-                        } else {
-                            el.text_color(mix(dim, text, t))
-                        }
-                    })
-                    .tip(title)
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(name),
-                    )
-                    .when_some(focus, |el, focus| {
-                        el.role(Role::Button)
-                            .button_text()
-                            .track_focus(&focus)
-                            .cursor_pointer()
-                            .on_click(click)
-                    })
-                    .when(ring_on, |el| el.child(outline(zoom, 4., 2., 2., accent)))
-            }));
-        }
-        list.into_any_element()
     }
 
     // ── Окно 0.4.7 (старый сервер) ──────────────────────────────────────────

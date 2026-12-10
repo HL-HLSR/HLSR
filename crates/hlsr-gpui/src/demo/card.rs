@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, IntoElement, Role, SharedString, Window, div,
     prelude::*, relative, rgb,
 };
-use hlsr_ui::controllers::demo_tool::{clock, error_text, format_clock, marker_text};
+use hlsr_ui::controllers::demo_tool::{clock, error_text, format_clock, marker_shown, marker_text};
 use serde_json::Value;
 
 /// Цвет точки метки по типу (`.dmp__row-dot.is-*`).
@@ -314,6 +314,51 @@ impl DemoPanel {
             cx,
             super::act(&weak, |this, _, cx| this.open_export(cx)),
         );
+        // Демки из папки игры: zip в папку Demos библиотеки и удаление с диска (только HL1).
+        // Значки в шапке: у серии HL1 два ряда сведений, строка кнопок внизу ушла бы под обрез.
+        let tool_size = if low { 30. } else { 32. };
+        let mut tools: Vec<AnyElement> = Vec::new();
+        if let Some(count) = s.pack_count() {
+            let busy = s.packing();
+            let own = busy && s.files_own();
+            let label = if !own {
+                self.t("#L_DEMOS_PACK", &[&count.to_string()])
+            } else if s.files.demos.packing {
+                s.files.demos.pack_label(&t)
+            } else {
+                self.t("#L_DEMOS_PACKING", &[])
+            };
+            let pack = icon_btn(
+                "dmp-pack",
+                if own {
+                    "fas fa-spinner fa-spin"
+                } else {
+                    "fas fa-file-archive"
+                },
+                tool_size,
+                label,
+                busy || s.files.deleting,
+                !own,
+                window,
+                cx,
+                super::act(&weak, |this, _, cx| this.pack_item(cx)),
+            );
+            tools.push(crate::snap::target("dmp-pack", pack));
+        }
+        if s.can_delete_files() {
+            let delete = icon_btn(
+                "dmp-delete-files",
+                "fas fa-trash-alt",
+                tool_size,
+                self.t("#L_GS_DEMO_DELETE", &[]),
+                s.files.deleting || s.packing(),
+                true,
+                window,
+                cx,
+                super::act(&weak, |this, _, _| this.ask_delete_files()),
+            );
+            tools.push(crate::snap::target("dmp-delete-files", delete));
+        }
         let incomplete = item
             .get("incomplete")
             .is_some_and(hlsr_core::js::truthy)
@@ -360,7 +405,11 @@ impl DemoPanel {
             .child(
                 div()
                     .ml_auto()
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .gap(u(8.))
+                    .children(tools)
                     .child(crate::snap::target("dmp-export", export)),
             );
         // Строка интервала держит высоту всегда: шкала не уезжает из-под курсора.
@@ -454,6 +503,30 @@ impl DemoPanel {
                 .mt_auto()
                 .child(crate::snap::target("dmp-remove", remove))
         });
+        let archive = s
+            .files_own()
+            .then(|| s.files.demos.archive_label(&t))
+            .flatten()
+            .map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .text_px(12.5, 12.5 * 1.4)
+                    .text_color(theme.color("l-text-dim"))
+                    .child(fa_glyph("fas fa-file-archive", 12.5))
+                    .child(div().min_w_0().child(label))
+                    .child(crate::snap::target(
+                        "dmp-archive-reveal",
+                        link(
+                            "dmp-archive-reveal",
+                            self.t("#L_DEMOS_REVEAL", &[]),
+                            window,
+                            cx,
+                            super::act(&weak, |this, _, cx| this.reveal_archive(cx)),
+                        ),
+                    ))
+            });
         let info = ScrollArea::new("dmp-info", &self.info_scroll)
             .bar(Bar::Fields)
             .flex_1()
@@ -468,6 +541,7 @@ impl DemoPanel {
                     .child(facts(self.s.facts(&t), low, &theme))
                     .child(range_row)
                     .children(failed)
+                    .children(archive)
                     .children(actions),
             );
         let side = self.demo_side(&item, window, cx);
@@ -814,10 +888,15 @@ impl DemoPanel {
                     .child(facts(self.s.rendered_facts(&t), low, &theme))
                     .children(no_source),
             );
-        let markers: Vec<Value> = open
+        let markers: Vec<&Value> = open
             .get("markers")
             .and_then(Value::as_array)
-            .cloned()
+            .map(|markers| {
+                markers
+                    .iter()
+                    .filter(|marker| marker_shown(marker))
+                    .collect()
+            })
             .unwrap_or_default();
         let title = side_title(
             self.t("#L_DEMO_MARKS_TITLE", &[]),

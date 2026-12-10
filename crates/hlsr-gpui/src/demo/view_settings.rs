@@ -285,6 +285,12 @@ pub(super) fn rows(
             },
             "#L_DEMO_VIEW_OWN_HUD_NA",
         ),
+        (
+            "music",
+            t("#L_DEMO_VIEW_MUSIC"),
+            "#L_DEMO_VIEW_MUSIC_HINT",
+            "#L_DEMO_VIEW_MUSIC_NA",
+        ),
     ]
     .into_iter()
     .map(|(key, label, hint, missing)| {

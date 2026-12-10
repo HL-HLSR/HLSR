@@ -18,10 +18,14 @@ use hlsr_core::js;
 use serde_json::{Map, Value, json};
 
 /// Пресеты окна: id, подпись, значок (`preview` — пресет предпросмотра, окно его не шлёт).
-pub const PRESETS: [(&str, &str, &str); 2] = [
+pub const PRESETS: [(&str, &str, &str); 3] = [
+    ("youtube", "#L_DEMO_EX_YOUTUBE", "fab fa-youtube"),
     ("quality", "#L_DEMO_EX_QUALITY", "fas fa-gem"),
     ("discord", "#L_DEMO_EX_DISCORD", "fab fa-discord"),
 ];
+
+/// Потолок битрейта пресета YouTube, Мбит/с (`MAX_BITRATES` планировщика): 0 — «Авто».
+pub const MAX_BITRATES: [f64; 5] = [0., 12., 24., 35., 50.];
 
 /// Режимы кодировщика: id и подпись.
 pub const ENCODER_MODES: [(&str, &str); 3] = [
@@ -31,7 +35,7 @@ pub const ENCODER_MODES: [(&str, &str); 3] = [
 ];
 
 /// Ключи «Дополнительных настроек» (`DemoViewSettings`).
-const VIEW_KEYS: [&str; 4] = ["keyhud", "hud", "ownConfig", "ownHud"];
+const VIEW_KEYS: [&str; 5] = ["keyhud", "hud", "ownConfig", "ownHud", "music"];
 
 /// Настройки экспорта (`settings` компонента).
 #[derive(Debug, Clone, PartialEq)]
@@ -41,28 +45,31 @@ pub struct Settings {
     pub fps: f64,
     pub audio: bool,
     pub keyhud: bool,
-    pub integrity: bool,
     pub encoder: String,
     pub speed: f64,
     pub hud: bool,
     pub own_config: bool,
     pub own_hud: bool,
+    pub music: bool,
+    /// Потолок битрейта пресета YouTube из [`MAX_BITRATES`].
+    pub max_bitrate: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            preset: "quality".into(),
+            preset: "youtube".into(),
             height: 1080.,
             fps: 60.,
             audio: true,
             keyhud: false,
-            integrity: false,
             encoder: "auto".into(),
             speed: 1.,
             hud: true,
             own_config: true,
             own_hud: true,
+            music: true,
+            max_bitrate: 0.,
         }
     }
 }
@@ -92,12 +99,13 @@ impl Settings {
         number("fps", &mut self.fps);
         flag("audio", &mut self.audio);
         flag("keyhud", &mut self.keyhud);
-        flag("integrity", &mut self.integrity);
         text("encoder", &mut self.encoder);
         number("speed", &mut self.speed);
         flag("hud", &mut self.hud);
         flag("ownConfig", &mut self.own_config);
         flag("ownHud", &mut self.own_hud);
+        flag("music", &mut self.music);
+        number("maxBitrate", &mut self.max_bitrate);
     }
 
     /// Переключатель «Дополнительных настроек» по ключу 0.4.9.
@@ -107,6 +115,7 @@ impl Settings {
             "hud" => &mut self.hud,
             "ownConfig" => &mut self.own_config,
             "ownHud" => &mut self.own_hud,
+            "music" => &mut self.music,
             _ => return None,
         })
     }
@@ -319,11 +328,6 @@ impl DemoExport {
         jsv::truthy(jsv::field(self.option("keyhud"), "available"))
     }
 
-    /// Надпись проверки данных — только у адаптеров, которые её умеют (Ghosting).
-    pub fn integrity_available(&self) -> bool {
-        jsv::truthy(self.caps("integrity"))
-    }
-
     /// Что умеет адаптер из «Дополнительных настроек» (`options.capabilities`).
     pub fn view_available(&self, key: &str) -> bool {
         jsv::truthy(self.caps(key))
@@ -337,11 +341,12 @@ impl DemoExport {
             "hud" => s.hud,
             "ownConfig" => s.own_config,
             "ownHud" => s.own_hud,
+            "music" => s.music,
             _ => false,
         }
     }
 
-    /// Переключатель «Дополнительных настроек» (`view = { …view, [key]: value }`): все четыре
+    /// Переключатель «Дополнительных настроек» (`view = { …view, [key]: value }`): все
     /// берутся из `view` (недоступный KeyHUD выключается), затем меняется один.
     pub fn set_view(&mut self, key: &str, on: bool) {
         for name in VIEW_KEYS {
@@ -388,14 +393,27 @@ impl DemoExport {
             "fps": jsv::number_value(s.fps),
             "audio": s.audio && self.audio_available(),
             "keyhud": s.keyhud && self.keyhud_available(),
-            "integrity": s.integrity && self.integrity_available(),
+            // Переключатель «GH DEMO DATA» убран: сохранённое раньше «включено» не действует.
+            "integrity": false,
             "encoder": s.encoder,
             "speed": jsv::number_value(s.speed),
             "hud": s.hud,
             "ownConfig": s.own_config,
             "ownHud": s.own_hud,
+            "music": s.music,
+            "maxBitrate": jsv::number_value(s.max_bitrate),
             "range": range.map_or(Value::Null, ClipRange::to_value),
         })
+    }
+
+    /// Потолок битрейта плана (пресет YouTube), Мбит/с: «24», «7,5».
+    pub fn max_bitrate_text(&self, t: Translate) -> Option<String> {
+        let plan = self
+            .plan
+            .as_ref()
+            .filter(|plan| jsv::is_str(jsv::prop(plan, "mode"), "quality"))?;
+        let mbps = jsv::num(jsv::prop(plan, "videoBps"))? / 1e6;
+        Some(format_number(mbps, usize::from(mbps.fract() != 0.), t))
     }
 
     /// Оценка пресета (`estimates[preset]`), если она есть.
@@ -418,7 +436,8 @@ impl DemoExport {
         let get = |name: &str| jsv::prop(plan, name);
         let size = format_size(js::value::to_number(get("estimatedBytes")), t);
         let length = clock(js::value::to_number(get("outputDuration")));
-        let size_key = if jsv::is_str(get("mode"), "bitrate") {
+        // Битрейт задан (Discord) или ограничен (YouTube): больше итог не выйдет.
+        let size_key = if jsv::num(get("videoBps")).is_some() {
             "#L_DEMO_EX_SIZE_UPTO"
         } else {
             "#L_DEMO_EX_SIZE_ABOUT"
@@ -637,7 +656,10 @@ impl DemoExport {
         }
         self.settings.apply(&saved);
         if !PRESETS.iter().any(|(id, _, _)| *id == self.settings.preset) {
-            self.settings.preset = "quality".into();
+            self.settings.preset = "youtube".into();
+        }
+        if !MAX_BITRATES.contains(&self.settings.max_bitrate) {
+            self.settings.max_bitrate = 0.;
         }
         let encoder = self.settings.encoder.clone();
         if self
@@ -888,7 +910,7 @@ mod tests {
         let ex = loaded();
         let s = &ex.settings;
         // «preview» окно не шлёт, «Процессор» недоступен, 1440p@60 нет — 1440p@30.
-        assert_eq!(s.preset, "quality");
+        assert_eq!(s.preset, "youtube");
         assert_eq!(s.encoder, "auto");
         assert_eq!((s.height, s.fps, s.speed), (1440., 30., 1.5));
         assert!(!ex.loading);
@@ -927,13 +949,13 @@ mod tests {
         });
         assert_eq!(
             ex.payload(range),
-            json!({"preset": "quality", "height": 1440, "fps": 30, "audio": true, "keyhud": true,
-                "integrity": true, "encoder": "auto", "speed": 1.5, "hud": false, "ownConfig": true,
-                "ownHud": true, "range": {"from": 10, "to": 70.5}})
+            json!({"preset": "youtube", "height": 1440, "fps": 30, "audio": true, "keyhud": true,
+                "integrity": false, "encoder": "auto", "speed": 1.5, "hud": false, "ownConfig": true,
+                "ownHud": true, "music": true, "maxBitrate": 0,
+                "range": {"from": 10, "to": 70.5}})
         );
         let mut options = options();
         options["capabilities"]["audio"] = json!(false);
-        options["capabilities"]["integrity"] = json!(false);
         options["keyhud"] = json!({"available": false, "code": "KEYHUD_NOT_AVAILABLE"});
         let mut hl1 = DemoExport::default();
         hl1.options_done(&Ok(options), None, &t);
@@ -951,14 +973,14 @@ mod tests {
         assert!(!s.keyhud && !s.hud && s.own_config && s.own_hud);
         // Оценки по пресетам: тот же payload с пресетом.
         let (ticket, variants) = ex.estimate_begin(None).unwrap();
-        assert_eq!(variants[0]["preset"], "quality");
-        assert_eq!(variants[1]["preset"], "discord");
+        let presets = [0, 1, 2].map(|at| variants[at]["preset"].clone());
+        assert_eq!(presets, ["youtube", "quality", "discord"]);
         ex.estimate_done(
             ticket,
             &Ok(json!({"status": "ok", "items": [{"seconds": 40}]})),
         );
         assert_eq!(
-            DemoExport::estimate_label(ex.estimate_of("quality").unwrap(), &t),
+            DemoExport::estimate_label(ex.estimate_of("youtube").unwrap(), &t),
             "#L_DEMO_EST_SEC(40)"
         );
         assert!(ex.estimate_of("discord").is_none());
@@ -994,6 +1016,29 @@ mod tests {
             ex.start_blocker(true, false, None, &t).as_deref(),
             Some("#L_DEMO_ERR_BUSY")
         );
+
+        // YouTube: качество с потолком — размер «до», потолок в Мбит/с отдельной подписью.
+        assert_eq!(
+            ex.max_bitrate_text(&t),
+            None,
+            "у Discord свой текст битрейта"
+        );
+        let ticket = ex.plan_begin().unwrap();
+        ex.plan_done(
+            ticket,
+            &Ok(
+                json!({"status": "ok", "plan": {"mode": "quality", "width": 1280, "height": 720,
+                "fps": 60, "outputDuration": 65.34, "estimatedBytes": 9961472, "videoBps": 7500000,
+                "audioBps": 192000, "warnings": []}}),
+            ),
+        );
+        assert!(
+            ex.estimate_text(&t)
+                .unwrap()
+                .ends_with("#L_DEMO_EX_SIZE_UPTO(9#L_DECIMAL5\u{a0}#L_MB)")
+        );
+        assert_eq!(ex.max_bitrate_text(&t).as_deref(), Some("7#L_DECIMAL5"));
+        assert_eq!(ex.bitrate_text(&t), None);
 
         // FFmpeg пропал — про это говорит карточка, не план.
         let ticket = ex.plan_begin().unwrap();

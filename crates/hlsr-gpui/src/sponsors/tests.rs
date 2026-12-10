@@ -62,8 +62,14 @@ fn list() -> Value {
              "link": {"mode": "profile", "steamId64": "76561199155902676"}}],
         "donors": [
             {"profile": null, "name": "Большой", "amount": 15000, "note": "", "since": "",
-             "link": {"mode": "url", "url": "https://example.com/"}}],
-        "past": []})
+             "link": {"mode": "url", "url": "https://example.com/"}},
+            {"profile": {"personaName": "Kanoyo", "avatarUrl": null, "nick": null,
+                         "avatarFrame": null, "subscriber": true},
+             "name": "", "amount": 1000, "note": "", "since": "",
+             "link": {"mode": "profile", "steamId64": "76561199155902676"}}],
+        "past": [
+            {"profile": null, "name": "Старый", "amount": 0, "note": "", "since": "",
+             "link": {"mode": "none"}}]})
 }
 
 #[gpui::test]
@@ -83,16 +89,21 @@ fn the_window_asks_for_the_list_once_and_routes_clicks_like_0_4_9(cx: &mut TestA
     assert_eq!(calls(&fx, "public-sponsors-get"), [json!([])]);
     assert_eq!(cx.update(|_, cx| Layers::open_count(cx)), 1);
     // Кнопки оплаты — в бота через main, адрес окно не знает.
-    click(cx, "sponsors-subscribe");
-    assert_eq!(calls(&fx, "support-open"), [json!(["subscribe"])]);
+    click(cx, "sponsors-donate");
+    assert_eq!(calls(&fx, "support-open"), [json!(["donate"])]);
+    // Подписки в окне больше нет.
+    assert!(crate::snap::bounds_of("sponsors-subscribe").is_none());
     // Свой адрес доната — по разделу и номеру.
     click(cx, "sponsors-donor-0");
     assert_eq!(
         calls(&fx, "sponsor-open-link"),
         [json!([{"section": "donors", "index": 0}])]
     );
-    // Подписчик со ссылкой на профиль: окно закрывается, открывается профиль.
-    click(cx, "sponsors-person-0");
+    // Разделов «Активные подписчики» и «Поддерживали раньше» нет, хоть сервер их и прислал.
+    assert!(crate::snap::bounds_of("sponsors-person-0").is_none());
+    assert!(crate::snap::bounds_of("sponsors-past-0").is_none());
+    // Донор со ссылкой на профиль: окно закрывается, открывается профиль.
+    click(cx, "sponsors-donor-1");
     settle(cx, 30);
     let (open, target) = cx.update(|_, cx| {
         ShellContext::get(cx)

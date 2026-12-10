@@ -268,14 +268,22 @@ fn subscriber_frame_only_a_shown_profile() {
     let mut state = ProfileState::new("", false);
     state.apply_snapshot(Some(&snapshot));
     let view = view_of(&state);
-    assert!(view.subscriber);
+    assert!(view.subscriber && view.support_frame);
     assert_eq!(view.supporter_since, Some(1_760_000_000));
+    // Рамку поддержки выключили (`details.hideSupporterFrame`): значок у ника остаётся.
+    snapshot["details"]["hideSupporterFrame"] = json!(true);
+    state.apply_snapshot(Some(&snapshot));
+    let view = view_of(&state);
+    assert!(view.subscriber && !view.support_frame);
+    snapshot["details"]["hideSupporterFrame"] = json!(false);
+    state.apply_snapshot(Some(&snapshot));
+    assert!(view_of(&state).support_frame);
     // Окно без профиля (вход) — без рамок.
     let mut guest = ProfileState::new("", false);
     snapshot["account"] = json!({"signedIn": false});
     guest.apply_snapshot(Some(&snapshot));
     let view = view_of(&guest);
-    assert!(!view.subscriber);
+    assert!(!view.subscriber && !view.support_frame);
 }
 
 #[test]

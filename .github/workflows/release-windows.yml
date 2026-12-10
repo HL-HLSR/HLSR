@@ -1,9 +1,10 @@
 name: Release Windows installer
 
 # Модель распространения:
-#   * ЭТОТ репозиторий (HL-HLSR/HLSR) — открытый, с исходниками;
-#   * бинарники уходят в ОТДЕЛЬНЫЙ ПУБЛИЧНЫЙ HL-HLSR/HLSR-Releases,
-#     где нет исходного кода.
+#   * HL-HLSR/HLSR — открытый репозиторий с исходниками и выпусками;
+#   * у версии один выпуск v<версия> с установщиками Windows и Linux, а подписанный
+#     канал каждой ОС лежит в служебном выпуске (win-stable, linux-stable);
+#   * HL-HLSR/HLSR-Releases — архив: из него обновляются лаунчеры старше версии-моста.
 #
 # Лаунчер на Rust (подпроект 6): HLSR.exe собирает Cargo, hlsr-release упаковывает
 # HLSR-Setup-<версия>.exe (exe + нагрузка + хвост) и latest.yml, Node-скрипты
@@ -20,9 +21,9 @@ name: Release Windows installer
 # Из этих же байтов подписывается launcher-channel.json (Ed25519, trust root вшит в
 # лаунчер 0.4.7). Выпуск, не прошедший приёмку 0.4.7 (замороженная обновлялка
 # проверяет готовые байты, tools/compat-047/accept-release.js), не публикуется.
-# Публикация — только через gh CLI: draft Release -> загрузка ровно трёх assets ->
-# обратное скачивание -> повторная проверка хешей, подписи и приёмка 0.4.7 -> и лишь
-# затем draft становится публичным latest.
+# Публикация — только через gh CLI: draft Release -> загрузка установщика и latest.yml ->
+# обратное скачивание -> повторная проверка хешей, подписи и приёмка 0.4.7 -> draft
+# становится публичным latest -> те же файлы и launcher-channel.json уходят в win-stable.
 
 on:
   push:
@@ -33,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish to HL-HLSR/HLSR-Releases (requires approval)"
+        description: "Publish to HL-HLSR/HLSR releases (requires approval)"
         type: boolean
         default: false
 
@@ -148,7 +149,7 @@ jobs:
     # Секреты окружения `release` (см. docs/RELEASING.md):
     #   HLSR_RELEASES_TOKEN                   — fine-grained token, только
     #                                           Contents: Read and write на
-    #                                           HL-HLSR/HLSR-Releases;
+    #                                           HL-HLSR/HLSR;
     #   HLSR_LAUNCHER_CHANNEL_PRIVATE_KEY_B64 — base64 приватного Ed25519 PEM
     #                                           канала лаунчера (keyId должен
     #                                           совпадать с trust root в
@@ -157,7 +158,8 @@ jobs:
     #                                           (в упаковщик пока не подключён).
 
     env:
-      RELEASES_REPO: HL-HLSR/HLSR-Releases
+      RELEASES_REPO: HL-HLSR/HLSR
+      STABLE_TAG: win-stable
       # Ключ аттестации версии создаёт и вшивает в бинарник сборка (build.rs, подпроект 7);
       # пока этого нет, канал выходит без build.attest. После подключения build.rs убрать переменную.
       HLSR_ATTEST_DISABLE: "1"
@@ -215,18 +217,31 @@ jobs:
           "RELEASE_TAG=v$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Releasing version $version as tag v$version"
 
-      # Версия неизменяема: существующий Release никогда не перезаписывается
-      - name: Fail if this version is already released
+      # Версия неизменяема: выложенные файлы Windows никогда не перезаписываются. Сам выпуск
+      # v<версия> общий для ОС: его мог уже открыть выпуск Linux, это не ошибка.
+      - name: Fail if the Windows files of this version are already released
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
         run: |
-          gh release view $env:RELEASE_TAG --repo $env:RELEASES_REPO --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Error "Release $env:RELEASE_TAG already exists in $env:RELEASES_REPO. Bump the version — published bytes are immutable."
+          $json = gh release view $env:RELEASE_TAG --repo $env:RELEASES_REPO --json isDraft,assets 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            "RELEASE_EXISTS=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Release $env:RELEASE_TAG does not exist yet."
+            exit 0
+          }
+          $release = $json | ConvertFrom-Json
+          $taken = @($release.assets.name) | Where-Object { $_ -in @("HLSR-Setup-$env:RELEASE_VERSION.exe", "latest.yml") }
+          if ($taken) {
+            Write-Error "Release $env:RELEASE_TAG in $env:RELEASES_REPO already has $($taken -join ', '). Bump the version — published bytes are immutable."
             exit 1
           }
-          Write-Host "Release $env:RELEASE_TAG does not exist yet."
+          if ($release.isDraft) {
+            Write-Error "Release $env:RELEASE_TAG in $env:RELEASES_REPO is a draft left by another run. Inspect it and delete it before retrying."
+            exit 1
+          }
+          "RELEASE_EXISTS=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release $env:RELEASE_TAG is already open; the Windows files will be added to it."
 
       - name: Build launcher
         run: cargo build --release -p hlsr-app
@@ -280,101 +295,99 @@ jobs:
         shell: pwsh
         run: scripts/slint/accept-windows.ps1 -Dist target\dist\windows -HlsrRelease target\release\hlsr-release.exe
 
-      # Draft создаётся только после всех локальных проверок.
-      # Пользователи draft не видят: electron-updater и boot-ворота его
-      # не получают, промежуточного Release без launcher-channel.json не будет.
+      # Draft создаётся только после всех локальных проверок. Пользователи draft не видят.
+      # Тег обязан уже быть в репозитории (--verify-tag): он помечает снимок кода этой версии.
       - name: Create DRAFT release
+        if: env.RELEASE_EXISTS != '1'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
         run: |
           $notes = @"
-          HLSR Launcher $env:RELEASE_VERSION
+          HLSR $env:RELEASE_VERSION
 
           - Windows x64 installer
           - Automatic launcher updates
           - Signed launcher update channel
           "@
-          gh release create $env:RELEASE_TAG --repo $env:RELEASES_REPO --draft --title "HLSR Launcher $env:RELEASE_VERSION" --notes $notes
+          gh release create $env:RELEASE_TAG --repo $env:RELEASES_REPO --verify-tag --draft --title "HLSR $env:RELEASE_VERSION" --notes $notes
           if ($LASTEXITCODE -ne 0) { Write-Error "Failed to create draft release"; exit 1 }
 
-      # Ровно три артефакта, без перезаписи существующих assets:
-      # неудача любой загрузки оставляет Release в draft и валит workflow
-      - name: Upload the three release assets to the draft
+      # Без перезаписи существующих assets: неудача любой загрузки валит workflow, а выпуск,
+      # созданный здесь, остаётся в draft. launcher-channel.json сюда не кладётся: у Windows и
+      # Linux он называется одинаково и лежит в служебных выпусках.
+      - name: Upload the installer and latest.yml to the version release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
         run: |
           $assets = @(
             "target/dist/windows/HLSR-Setup-$env:RELEASE_VERSION.exe",
-            "target/dist/windows/latest.yml",
-            "target/dist/windows/launcher-channel.json"
+            "target/dist/windows/latest.yml"
           )
           foreach ($asset in $assets) {
             if (-not (Test-Path $asset)) { Write-Error "Asset missing locally: $asset"; exit 1 }
+          }
+          "VERSION_UPLOAD=started" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($asset in $assets) {
             gh release upload $env:RELEASE_TAG $asset --repo $env:RELEASES_REPO
-            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to upload $asset — draft stays unpublished"; exit 1 }
+            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to upload $asset"; exit 1 }
           }
 
-      - name: Verify draft asset list (exactly the three expected)
+      # Обратное скачивание: проверяются РОВНО опубликованные байты, а не локальные копии.
+      # Канал берётся локальный: его опубликованные байты сверяет шаг win-stable ниже.
+      - name: Download the version assets and re-verify the published bytes
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
         run: |
-          $expected = @(
-            "HLSR-Setup-$env:RELEASE_VERSION.exe",
-            "latest.yml",
-            "launcher-channel.json"
-          ) | Sort-Object
-          $actual = (gh release view $env:RELEASE_TAG --repo $env:RELEASES_REPO --json assets |
-            ConvertFrom-Json).assets.name | Sort-Object
-          Write-Host "draft assets: $($actual -join ', ')"
-          if (($actual -join "|") -ne ($expected -join "|")) {
-            Write-Error "Draft asset list mismatch. Expected exactly: $($expected -join ', ')"
-            exit 1
-          }
-
-      # Обратное скачивание: проверяются РОВНО опубликованные байты,
-      # а не локальные копии
-      - name: Download draft assets and re-verify the published bytes
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
-        run: |
+          $installer = "HLSR-Setup-$env:RELEASE_VERSION.exe"
           $dir = Join-Path $env:RUNNER_TEMP "release-verify"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          gh release download $env:RELEASE_TAG --repo $env:RELEASES_REPO --dir $dir
-          if ($LASTEXITCODE -ne 0) { Write-Error "Failed to download draft assets"; exit 1 }
+          gh release download $env:RELEASE_TAG --repo $env:RELEASES_REPO --dir $dir --pattern $installer --pattern "latest.yml"
+          if ($LASTEXITCODE -ne 0) { Write-Error "Failed to download the version assets"; exit 1 }
 
-          $pairs = @(
-            @{ local = "target/dist/windows/HLSR-Setup-$env:RELEASE_VERSION.exe"; remote = "HLSR-Setup-$env:RELEASE_VERSION.exe" },
-            @{ local = "target/dist/windows/latest.yml";                          remote = "latest.yml" },
-            @{ local = "target/dist/windows/launcher-channel.json";               remote = "launcher-channel.json" }
-          )
-          foreach ($pair in $pairs) {
-            $remotePath = Join-Path $dir $pair.remote
-            $localSha = (Get-FileHash $pair.local -Algorithm SHA256).Hash
-            $remoteSha = (Get-FileHash $remotePath -Algorithm SHA256).Hash
+          foreach ($name in @($installer, "latest.yml")) {
+            $localSha = (Get-FileHash "target/dist/windows/$name" -Algorithm SHA256).Hash
+            $remoteSha = (Get-FileHash (Join-Path $dir $name) -Algorithm SHA256).Hash
             if ($localSha -ne $remoteSha) {
-              Write-Error "Uploaded $($pair.remote) differs from the local build (SHA-256 mismatch)"
+              Write-Error "Uploaded $name differs from the local build (SHA-256 mismatch)"
               exit 1
             }
-            Write-Host "$($pair.remote): SHA-256 OK"
+            Write-Host "$($name): SHA-256 OK"
           }
+          Copy-Item "target/dist/windows/launcher-channel.json" (Join-Path $dir "launcher-channel.json")
 
           node tools/release/node/verify-launcher-release.js `
             --channel (Join-Path $dir "launcher-channel.json") `
-            --installer (Join-Path $dir "HLSR-Setup-$env:RELEASE_VERSION.exe") `
+            --installer (Join-Path $dir $installer) `
             --latest-yml (Join-Path $dir "latest.yml") `
             --expected-version $env:RELEASE_VERSION
-          if ($LASTEXITCODE -ne 0) { Write-Error "Downloaded draft assets failed verification — draft stays unpublished"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Error "Downloaded assets failed verification"; exit 1 }
 
           # Приёмка 0.4.7 над скачанными байтами.
           pwsh scripts/slint/accept-windows.ps1 -Dist $dir -HlsrRelease target\release\hlsr-release.exe
-          if ($LASTEXITCODE -ne 0) { Write-Error "Downloaded draft assets failed the 0.4.7 acceptance — draft stays unpublished"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Error "Downloaded assets failed the 0.4.7 acceptance"; exit 1 }
+          "VERSION_UPLOAD=verified" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Выпуск был открыт ещё до этого запуска (его создал выпуск Linux): файлы Windows, загруженные
+      # сейчас и не прошедшие повторную проверку, с него убираются. Иначе они остались бы на виду, а
+      # проверка неизменяемости закрыла бы повтор этой версии. Свой draft не трогается: он закрыт.
+      - name: Remove unverified Windows files from the already public release
+        if: failure() && env.RELEASE_EXISTS == '1' && env.VERSION_UPLOAD == 'started'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
+        run: |
+          foreach ($name in @("HLSR-Setup-$env:RELEASE_VERSION.exe", "latest.yml")) {
+            gh release delete-asset $env:RELEASE_TAG $name --repo $env:RELEASES_REPO --yes
+            if ($LASTEXITCODE -ne 0) { Write-Host "::warning::$name was not removed from $env:RELEASE_TAG (not uploaded, or the removal failed)." }
+          }
+          exit 0
 
       # Только после успешной повторной проверки draft становится публичным
       - name: Publish the verified draft as latest
+        if: env.RELEASE_EXISTS != '1'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
@@ -382,6 +395,61 @@ jobs:
           gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --draft=false --latest
           if ($LASTEXITCODE -ne 0) { Write-Error "Failed to publish the draft release"; exit 1 }
           Write-Host "Release $env:RELEASE_TAG is now public and latest."
+
+      # Служебный выпуск win-stable: отсюда лаунчер берёт канал и установщик, когда hlsr.pro
+      # недоступен. Установщик уходит первым и без перезаписи, канал — последним: лаунчер не
+      # должен увидеть канал, установщика которого ещё нет.
+      - name: Update the win-stable feed and re-verify its bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.HLSR_RELEASES_TOKEN }}
+        run: |
+          $installer = "HLSR-Setup-$env:RELEASE_VERSION.exe"
+          $json = gh release view $env:STABLE_TAG --repo $env:RELEASES_REPO --json assets 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:STABLE_TAG --repo $env:RELEASES_REPO --latest=false --title "HLSR Windows stable" --notes "Windows update channel; Linux is in linux-stable."
+            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to create $env:STABLE_TAG"; exit 1 }
+            $present = @()
+          } else {
+            $present = @(($json | ConvertFrom-Json).assets.name)
+          }
+          if ($installer -in $present) {
+            Write-Error "$env:STABLE_TAG already has $installer — published bytes are immutable."
+            exit 1
+          }
+          # Канал запасного источника не откатывается: версия старше уже выложенной не публикуется
+          # (как в publish-launcher-linux.js).
+          if ("launcher-channel.json" -in $present) {
+            $previous = Join-Path $env:RUNNER_TEMP "stable-previous"
+            New-Item -ItemType Directory -Force $previous | Out-Null
+            gh release download $env:STABLE_TAG --repo $env:RELEASES_REPO --dir $previous --pattern "launcher-channel.json"
+            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to download the current $env:STABLE_TAG channel"; exit 1 }
+            $current = (Get-Content (Join-Path $previous "launcher-channel.json") -Raw | ConvertFrom-Json).version
+            if ([version]$current -gt [version]$env:RELEASE_VERSION) {
+              Write-Error "$env:STABLE_TAG already serves $current, which is newer than $env:RELEASE_VERSION."
+              exit 1
+            }
+          }
+          gh release upload $env:STABLE_TAG "target/dist/windows/$installer" --repo $env:RELEASES_REPO
+          if ($LASTEXITCODE -ne 0) { Write-Error "Failed to upload $installer to $env:STABLE_TAG"; exit 1 }
+          foreach ($name in @("latest.yml", "launcher-channel.json")) {
+            gh release upload $env:STABLE_TAG "target/dist/windows/$name" --repo $env:RELEASES_REPO --clobber
+            if ($LASTEXITCODE -ne 0) { Write-Error "Failed to upload $name to $env:STABLE_TAG"; exit 1 }
+          }
+
+          $dir = Join-Path $env:RUNNER_TEMP "stable-verify"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          gh release download $env:STABLE_TAG --repo $env:RELEASES_REPO --dir $dir --pattern $installer --pattern "latest.yml" --pattern "launcher-channel.json"
+          if ($LASTEXITCODE -ne 0) { Write-Error "Failed to download $env:STABLE_TAG assets"; exit 1 }
+          foreach ($name in @($installer, "latest.yml", "launcher-channel.json")) {
+            $localSha = (Get-FileHash "target/dist/windows/$name" -Algorithm SHA256).Hash
+            $remoteSha = (Get-FileHash (Join-Path $dir $name) -Algorithm SHA256).Hash
+            if ($localSha -ne $remoteSha) {
+              Write-Error "$($env:STABLE_TAG)/$($name) differs from the local build (SHA-256 mismatch)"
+              exit 1
+            }
+            Write-Host "$($env:STABLE_TAG)/$($name): SHA-256 OK"
+          }
 
       # Ключ удаляется ВСЕГДА — и при успехе, и при любой ошибке
       - name: Remove signing key from the runner
@@ -393,8 +461,10 @@ jobs:
             Remove-Item -LiteralPath $keyPath -Force
             Write-Host "Signing key removed."
           }
-          $verifyDir = Join-Path $env:RUNNER_TEMP "release-verify"
-          if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
+          foreach ($name in @("release-verify", "stable-verify", "stable-previous")) {
+            $verifyDir = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
+          }
 
       - name: Fail-closed note
         if: failure()

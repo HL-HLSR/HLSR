@@ -5,7 +5,6 @@ pub mod anchors;
 pub mod cfg_check;
 pub mod cfg_editor;
 pub mod cfg_files;
-pub mod demos;
 pub mod footer;
 pub mod keyboard;
 pub mod launch;

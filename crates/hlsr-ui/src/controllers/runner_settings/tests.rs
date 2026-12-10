@@ -979,7 +979,7 @@ fn discord_gives_a_code_with_steps_and_syncs_on_focus() {
     assert_eq!(shown.invite, "https://discord.com/invite/8Np6brWBuz");
     assert_eq!(
         shown.steps[2].0,
-        "In any channel, type the command: /link code. Copy command puts it on your clipboard."
+        "In the #флудилка channel, type the command: /link code. Copy command puts it on your clipboard."
     );
     assert_eq!(state.window_focused(), [], "кода нет");
     assert_eq!(

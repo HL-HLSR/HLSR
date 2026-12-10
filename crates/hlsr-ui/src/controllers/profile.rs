@@ -249,8 +249,11 @@ pub struct ProfileView {
     pub dubious: bool,
     /// Меню «⋯» (`moreItems`): пусто — кнопки нет.
     pub more: Vec<MoreItem>,
-    /// Подписка активна (`subscriber`) и окно с профилем: голубая бегущая рамка.
+    /// Значок поддержки у ника (`subscriber`: подписка или донаты от 1000 ₽) и окно с профилем.
     pub subscriber: bool,
+    /// Голубая бегущая рамка поддержки: значок есть и рамку не выключили
+    /// (`details.hideSupporterFrame`).
+    pub support_frame: bool,
     /// `supporterSince` (unix-секунды) для подсказки значка у ника.
     pub supporter_since: Option<i64>,
     pub tabs: Vec<TabView>,
@@ -1093,6 +1096,9 @@ impl ProfileState {
             dubious: truthy(prop(&self.rating, "dubious")) && !self.missing,
             more: self.more_items(tr),
             subscriber: self.subscriber && !self.narrow(),
+            support_frame: self.subscriber
+                && !self.narrow()
+                && prop(&self.details, "hideSupporterFrame") != Some(&Value::Bool(true)),
             supporter_since: self.supporter_since.map(|since| since as i64),
             tabs,
             ban,

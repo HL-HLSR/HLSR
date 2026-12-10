@@ -10,7 +10,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const { launcherChannel, endpoints } = require("./lib/frozen");
+const { launcherChannel } = require("./lib/frozen");
+const endpoints = require("./lib/release-endpoints");
 const common = require("./lib/release-common");
 const attestKeys = require("./lib/attest-keys");
 

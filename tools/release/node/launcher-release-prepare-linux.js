@@ -14,7 +14,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const common = require("./lib/release-common");
-const { signing, launcherChannel: channel, endpoints } = require("./lib/frozen");
+const { signing, launcherChannel: channel } = require("./lib/frozen");
+const endpoints = require("./lib/release-endpoints");
 const launcherChunks = require("./lib/launcher-chunks");
 
 const CHANNEL_FILE = "launcher-channel.json";

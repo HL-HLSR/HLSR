@@ -903,12 +903,20 @@ impl OnlineProfileService {
             return;
         };
         for item in fresh {
-            on_support_thanks(json!({
+            let mut event = json!({
                 "id": item["id"],
                 "kind": item["kind"],
                 "until": profile_state::since(item.get("until")),
                 "styles": item.get("styles") == Some(&Value::Bool(true)),
-            }));
+            });
+            // Рамка поддержки (сервер с 06.12): ключи только от нового сервера, событие от
+            // старого остаётся как в 0.4.9.
+            for key in ["frame", "frameHidden"] {
+                if let Some(value) = item.get(key) {
+                    event[key] = json!(value == &Value::Bool(true));
+                }
+            }
+            on_support_thanks(event);
         }
     }
 

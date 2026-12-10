@@ -20,9 +20,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use support::{Mismatches, assert_json_eq, fixture, items, str_of};
+use support::{Mismatches, assert_json_eq, fixture, items, moved_endpoints, str_of};
 
 static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("signing.json"));
+/// Адреса `delivery-endpoints.js` из эталона с отступлением: выпуски лаунчера — в HL-HLSR/HLSR.
+static ENDPOINTS: LazyLock<Value> = LazyLock::new(|| moved_endpoints(&FIXTURE["endpoints"]));
 
 /// Сборка с отладочными возможностями: QA-переопределения канала в ней доступны.
 const DEV_BUILD: bool = cfg!(any(debug_assertions, feature = "dev-hooks"));
@@ -358,7 +360,7 @@ fn feed_platform(name: &str) -> Platform {
 
 #[test]
 fn endpoint_constants_match_node() {
-    let expected = &FIXTURE["endpoints"]["constants"];
+    let expected = &ENDPOINTS["constants"];
     let strs = |value: &[&str]| Value::Array(value.iter().map(|v| s(v)).collect());
     let actual = json!({
         "PRIMARY_HOST": endpoints::PRIMARY_HOST,
@@ -386,7 +388,7 @@ fn endpoint_constants_match_node() {
                 "LAUNCHER_PRIMARY_BASE": feed.primary_base,
                 "LAUNCHER_FALLBACK_BASE": feed.fallback_base,
             }),
-            &FIXTURE["endpoints"]["constantsByPlatform"][name],
+            &ENDPOINTS["constantsByPlatform"][name],
             name,
         );
     }
@@ -409,7 +411,7 @@ fn size_of_case(value: &Value) -> Option<f64> {
 #[test]
 fn github_asset_limit_matches_node() {
     let mut mismatches = Mismatches::default();
-    for case in items(&FIXTURE["endpoints"]["fitsGithubAsset"]) {
+    for case in items(&ENDPOINTS["fitsGithubAsset"]) {
         // fitsGithubAsset(undefined): Number.isFinite(undefined) === false.
         let size = size_of_case(&case["size"]).unwrap_or(f64::NAN);
         mismatches.check_eq(
@@ -424,7 +426,7 @@ fn github_asset_limit_matches_node() {
 #[test]
 fn launcher_endpoints_match_node() {
     let mut mismatches = Mismatches::default();
-    for (name, expected) in FIXTURE["endpoints"]["launcherFor"].as_object().unwrap() {
+    for (name, expected) in ENDPOINTS["launcherFor"].as_object().unwrap() {
         let feed = endpoints::launcher_for(feed_platform(name));
         let ctx = format!("launcherFor({name:?})");
         mismatches.check_eq(
@@ -480,7 +482,7 @@ fn launcher_endpoints_match_node() {
     for (name, platform) in [("linux", Platform::Linux), ("win32", Platform::Win32)] {
         mismatches.check(
             &launcher_summary(&endpoints::launcher_for(platform)),
-            &FIXTURE["endpoints"]["launcher"][name],
+            &ENDPOINTS["launcher"][name],
             format!("launcher ({name})"),
         );
     }
@@ -494,7 +496,7 @@ fn launcher_endpoints_match_node() {
 
 #[test]
 fn game_endpoints_match_node() {
-    let game = &FIXTURE["endpoints"]["game"];
+    let game = &ENDPOINTS["game"];
     let mut mismatches = Mismatches::default();
     for case in items(&game["channelUrl"]) {
         mismatches.check_eq(
@@ -558,7 +560,7 @@ fn game_endpoints_match_node() {
 #[test]
 fn allowed_download_urls_match_node() {
     let mut mismatches = Mismatches::default();
-    for case in items(&FIXTURE["endpoints"]["isAllowedDownloadUrl"]) {
+    for case in items(&ENDPOINTS["isAllowedDownloadUrl"]) {
         let url = str_of(&case["url"]);
         mismatches.check_eq(
             endpoints::is_allowed_download_url(url),

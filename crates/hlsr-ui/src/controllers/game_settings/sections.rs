@@ -17,7 +17,7 @@ pub struct Section {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Only {
     All,
-    /// Внешний вид игры (`hasPersonal`) и «Демо» (`hasDemos`): HL1 и Ghosting.
+    /// Внешний вид игры (`hasPersonal`): HL1 и Ghosting.
     GoldSrcOrGhosting,
     Ghosting,
     Keyboard,
@@ -34,7 +34,7 @@ const fn section(id: &'static str, icon: &'static str, title: &'static str, only
 }
 
 /// `allSections`: порядок списка.
-pub const ALL: [Section; 8] = [
+pub const ALL: [Section; 7] = [
     section(
         "personal",
         "fas fa-palette",
@@ -50,12 +50,6 @@ pub const ALL: [Section; 8] = [
     ),
     section("scripts", "fas fa-scroll", "#L_GS_S_SCRIPTS", Only::Scripts),
     section("launch", "fas fa-play", "#L_GS_S_LAUNCH", Only::All),
-    section(
-        "demos",
-        "fas fa-film",
-        "#L_GS_S_DEMOS",
-        Only::GoldSrcOrGhosting,
-    ),
     section("ghosts", "fas fa-ghost", "#L_GS_S_GHOSTS", Only::Ghosting),
     section(
         "version",
@@ -108,9 +102,9 @@ pub fn active_section(sections: &[Section], current: &str) -> &'static str {
         .map_or_else(|| sections[0].id, |item| item.id)
 }
 
-/// `footerSaves`: «Демо», «Призраки» и «Версия» ничего не сохраняют через подвал.
+/// `footerSaves`: «Призраки» и «Версия» ничего не сохраняют через подвал.
 pub fn footer_saves(id: &str) -> bool {
-    !matches!(id, "demos" | "ghosts" | "version")
+    !matches!(id, "ghosts" | "version")
 }
 
 /// `selectSection`: переход между «Персонализацией» (своё «Сохранить») и прочими разделами
@@ -168,7 +162,7 @@ mod tests {
         assert_eq!(
             ids(ghosting),
             [
-                "personal", "configs", "keyboard", "launch", "demos", "ghosts", "version"
+                "personal", "configs", "keyboard", "launch", "ghosts", "version"
             ]
         );
         let hl1 = Context {
@@ -178,9 +172,7 @@ mod tests {
         };
         assert_eq!(
             ids(hl1),
-            [
-                "personal", "configs", "keyboard", "scripts", "launch", "demos"
-            ]
+            ["personal", "configs", "keyboard", "scripts", "launch"]
         );
         // HL2: сборка без заготовок биндов — без клавиатуры (`hasKeyboard`).
         let hl2 = Context {
@@ -209,7 +201,7 @@ mod tests {
         assert_eq!(active_section(&list, "scripts"), "personal");
         assert_eq!(active_section(&list, ""), "personal");
         assert!(footer_saves("launch") && footer_saves("configs"));
-        assert!(!footer_saves("demos") && !footer_saves("ghosts") && !footer_saves("version"));
+        assert!(!footer_saves("ghosts") && !footer_saves("version"));
     }
 
     #[test]

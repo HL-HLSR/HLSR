@@ -14,6 +14,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { loadAs } = require("./load-as");
 const { readSetup } = require("./setup-payload");
+const { expectedInstallerUrls } = require("./installer-urls");
 
 const W = "win32";
 
@@ -97,7 +98,7 @@ async function acceptWindows(ctx, report) {
     const size = fs.statSync(installer).size;
     if (size !== entry.size) throw new Error(`размер ${size} != ${entry.size} из канала`);
     if (size > m.channel.MAX_INSTALLER_BYTES) throw new Error(`${size} байт больше 512 МиБ`);
-    const urls = m.endpoints.launcherFor(W).installerUrls(version, installerName);
+    const urls = expectedInstallerUrls(m, W, version, installerName);
     if (JSON.stringify(entry.urls) !== JSON.stringify(urls)) throw new Error(`urls ${JSON.stringify(entry.urls)} != ${JSON.stringify(urls)}`);
     if (urls.length !== 2) throw new Error("адресов не два");
     return `${(size / 1048576).toFixed(1)} MiB`;

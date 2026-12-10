@@ -66,7 +66,7 @@ impl Endpoints {
                     .to_owned(),
             game_channel: "https://hlsr.pro/downloads/ghosting-renewed/channel/stable.json"
                 .to_owned(),
-            github_releases: "https://github.com/HL-HLSR/HLSR-Releases/releases/latest".to_owned(),
+            github_releases: "https://github.com/HL-HLSR/HLSR/releases/latest".to_owned(),
             github_rate_limit: "https://api.github.com/rate_limit".to_owned(),
         }
     }

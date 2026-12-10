@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use support::diagnostics::{StubContext, StubDns, StubRequest, merge};
-use support::fixture;
+use support::fixture_moved;
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture("diagnostics.json"));
+static FIXTURE: LazyLock<Value> = LazyLock::new(|| fixture_moved("diagnostics.json"));
 
 #[derive(Default)]
 struct Events {

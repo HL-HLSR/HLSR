@@ -31,6 +31,39 @@ pub fn fixture(name: &str) -> Value {
     parse_js_json(&text).unwrap_or_else(|e| panic!("фикстура {} — не JSON: {e}", path.display()))
 }
 
+/// Отступление от 0.4.x (решение владельца, 10.12.2026): запасной источник обновлений лаунчера —
+/// выпуски HL-HLSR/HLSR (`win-stable`, `linux-stable`), а не HL-HLSR/HLSR-Releases. Эталон записан
+/// с 0.4.x и воспроизводится байт в байт, поэтому меняется не файл, а его чтение: три адреса,
+/// которые лаунчер строит сам. Адреса установщика в подписанных каналах
+/// (`…/releases/download/v…`) под эти шаблоны не попадают и остаются как в эталоне.
+pub fn moved_releases(text: &str) -> String {
+    const OLD: &str = "HL-HLSR/HLSR-Releases/releases";
+    const NEW: &str = "HL-HLSR/HLSR/releases";
+    text.replace(
+        &format!("{OLD}/latest/download"),
+        &format!("{NEW}/download/win-stable"),
+    )
+    .replace(
+        &format!("{OLD}/download/linux-stable"),
+        &format!("{NEW}/download/linux-stable"),
+    )
+    .replace(&format!("{OLD}/latest"), &format!("{NEW}/latest"))
+}
+
+/// Часть эталона с адресами `delivery-endpoints.js`: кроме [`moved_releases`] — адрес установщика,
+/// тег выпуска и имя репозитория. У версии один выпуск `v<версия>` на обе ОС, прежнего
+/// `linux-v<версия>` нет.
+pub fn moved_endpoints(value: &Value) -> Value {
+    let text = moved_releases(&value.to_string())
+        .replace(
+            "HL-HLSR/HLSR-Releases/releases/download/linux-v",
+            "HL-HLSR/HLSR/releases/download/v",
+        )
+        .replace("HL-HLSR/HLSR-Releases", "HL-HLSR/HLSR")
+        .replace("\"linux-v", "\"v");
+    serde_json::from_str(&text).expect("адреса эталона после переезда — JSON")
+}
+
 /// sha256 байтов в hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};

@@ -337,6 +337,17 @@ pub fn save_output(
 /// `copyFileSync(from, to, COPYFILE_EXCL)`: занятое имя — `AlreadyExists`; недописанная копия
 /// удаляется.
 fn copy_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    // Тот же том — жёсткая ссылка: итог в десятки ГБ копируется около минуты, а папку задания
+    // потом всё равно удаляют. Занятое имя — тот же `AlreadyExists`; другой том или ФС без ссылок
+    // — копия.
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            inherit_acl(to);
+            return Ok(());
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
     let mut source = fs::File::open(from)?;
     let mut target = fs::OpenOptions::new()
         .write(true)
@@ -349,6 +360,43 @@ fn copy_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     }
     copied.map(drop)
 }
+
+/// У жёсткой ссылки права папки задания, у копии были бы права папки, куда сохраняют (общая
+/// папка, другой пользователь). Пустой список без защиты от наследования оставляет файлу только
+/// унаследованное от его папки, как `icacls /reset`. Не вышло — права остаются как у задания.
+#[cfg(windows)]
+fn inherit_acl(path: &Path) {
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let name = hlsr_core::win32::wide(path);
+    let mut acl = ACL {
+        AclRevision: 0,
+        Sbz1: 0,
+        AclSize: 0,
+        AceCount: 0,
+        Sbz2: 0,
+    };
+    // SAFETY: `acl` — место под заголовок списка, `name` кончается нулём; оба живут до конца вызовов.
+    unsafe {
+        if InitializeAcl(&raw mut acl, size_of::<ACL>() as u32, ACL_REVISION) != 0 {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw const acl,
+                std::ptr::null(),
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn inherit_acl(_: &Path) {}
 
 // ---------------------------------------------------------------- прогресс
 
@@ -456,6 +504,10 @@ pub struct Material {
     pub launches: Option<f64>,
     pub segments: Option<f64>,
     pub frames: Option<f64>,
+    /// Видео закодировано аргументами [`RenderRequest::direct`]: оно уже итоговое.
+    pub direct: bool,
+    /// Видео и звук — списки concat частей (`ffconcat`): искать в них нельзя.
+    pub listed: bool,
 }
 
 impl Material {
@@ -473,6 +525,8 @@ impl Material {
             launches: None,
             segments: None,
             frames: None,
+            direct: false,
+            listed: false,
         }
     }
 }
@@ -490,10 +544,23 @@ pub struct RenderRequest<'a> {
     pub hud: bool,
     pub own_config: bool,
     pub own_hud: bool,
+    /// Музыка игры — как в конфиге; иначе адаптер, который это умеет, ставит её громкость в 0.
+    pub music: bool,
     pub job_dir: &'a Path,
     pub ffmpeg: &'a Located,
     pub cancel: &'a dyn Fn() -> bool,
     pub on_progress: &'a dyn Fn(&RenderProgress),
+    /// Аргументы итогового кодировщика ([`planner::video_codec_args`]), если экспорт подходит
+    /// под [`direct_fits`]: адаптер, который сам кодирует кадры, может сразу писать итоговое
+    /// видео (и ставит [`Material::direct`]) — второго кодирования тогда нет.
+    pub direct: Option<&'a [String]>,
+}
+
+/// Итоговое видео можно писать прямо при рендере: отрезок с начала рана, скорость 1, качество
+/// без лимита размера. Начало отрезка внутри материала режется до кадра только перекодированием
+/// (конец — и переносом), Discord подбирает битрейт по длине и размеру итога.
+pub fn direct_fits(settings: &Settings) -> bool {
+    settings.preset != "discord" && settings.speed == 1.0 && settings.range.from <= 0.0
 }
 
 /// Адаптер рендера (`adapters.js`): сырьё в папке задания, кодирование общее. Свои процессы
@@ -746,6 +813,9 @@ fn run_in(options: &JobOptions, job_dir: &Path) -> Result<JobResult, DemoError> 
     let on_render = |info: &RenderProgress| {
         reporter.report("render", info.fraction, info.segment, info.message.clone())
     };
+    let direct = direct_fits(settings)
+        .then(|| planner::video_codec_args(options.plan, 1, "").ok())
+        .flatten();
     let material = options.adapter.render(&RenderRequest {
         item: options.item,
         range,
@@ -758,10 +828,12 @@ fn run_in(options: &JobOptions, job_dir: &Path) -> Result<JobResult, DemoError> 
         hud: settings.hud,
         own_config: settings.own_config,
         own_hud: settings.own_hud,
+        music: settings.music,
         job_dir,
         ffmpeg: options.ffmpeg,
         cancel,
         on_progress: &on_render,
+        direct: direct.as_deref(),
     })?;
     let render_seconds = render_started.elapsed().as_secs_f64();
     aborted()?;
@@ -809,48 +881,111 @@ fn run_in(options: &JobOptions, job_dir: &Path) -> Result<JobResult, DemoError> 
     let output = job_dir.join(OUTPUT);
     let output_text = output.to_string_lossy().into_owned();
     let passlog = job_dir.join("pass").to_string_lossy().into_owned();
-    let encode_material = EncodeMaterial {
+    // Видео адаптера уже итоговое и идёт в итог с первого кадра: кодировать его второй раз
+    // незачем (хвост после конца отрезка перенос отрезает сам, с точностью до пары кадров).
+    let copy = material.direct
+        && material.overlay.is_none()
+        && plan.mode == "quality"
+        && settings.speed == 1.0
+        && start <= 0.5 / f64::from(settings.fps);
+    let mut encode_material = EncodeMaterial {
         source: material.video.clone(),
         audio: material.audio.clone(),
         overlay: material.overlay.clone(),
+        listed: material.listed && copy,
     };
+    // Кодированию нужен поиск, а в списках частей его нет: сначала склейка. Части не удаляются —
+    // всё, кроме итога, убирает конец кодирования.
+    if material.listed
+        && !copy
+        && let Source::Video(list) = &material.video
+    {
+        let text = |name: &str| job_dir.join(name).to_string_lossy().into_owned();
+        let (video, audio) = (text("video.mp4"), text("audio.wav"));
+        run_fn(
+            &options.ffmpeg.ffmpeg,
+            &planner::join_args(list, material.audio.as_deref(), &video, &audio),
+            &RunOptions {
+                cwd: Some(job_dir),
+                cancel: Some(cancel),
+                on_spawn: options.on_spawn,
+                ..RunOptions::default()
+            },
+        )?;
+        let filled = |file: &str| fs::metadata(file).is_ok_and(|meta| meta.len() > 0);
+        if !filled(&video) || (material.audio.is_some() && !filled(&audio)) {
+            return Err(render_failed("Склейка частей пуста"));
+        }
+        encode_material.source = Source::Video(video);
+        encode_material.audio = material.audio.as_ref().map(|_| audio);
+    }
     let encode_started = Instant::now();
-    let passes: &[u8] = if plan.two_pass { &[1, 2] } else { &[0] };
+    let passes: &[u8] = if plan.two_pass && !copy {
+        &[1, 2]
+    } else {
+        &[0]
+    };
     let null_target = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut attempt = 0;
+    // Перенос готового видео — сперва быстрый ([`planner::copy_args`]).
+    let mut fast = copy;
     let (size, encode_seconds) = loop {
         for (i, pass) in passes.iter().enumerate() {
-            let args = planner::encode_args(
-                &encode_material,
-                Trim {
-                    start,
-                    duration: length,
-                },
-                &plan,
-                &output_text,
-                *pass,
-                &passlog,
-                null_target,
-            )?;
+            let trim = Trim {
+                start,
+                duration: length,
+            };
             let message = (attempt > 0).then(|| format!("retry-{attempt}"));
             let output_duration = plan.output_duration;
             let on_encode = |seconds: f64| {
                 let share = (i as f64 + (seconds / output_duration).min(1.0)) / passes.len() as f64;
                 reporter.report("encode", share, None, message.clone());
             };
-            // Без предела времени, как в 0.4.9: длинная демка на процессоре кодируется часами;
-            // зависший кодировщик снимает отмена.
-            run_fn(
-                &options.ffmpeg.ffmpeg,
-                &args,
-                &RunOptions {
-                    cwd: Some(job_dir),
-                    cancel: Some(cancel),
-                    on_progress: Some(&on_encode),
-                    on_spawn: options.on_spawn,
-                    ..RunOptions::default()
-                },
-            )?;
+            loop {
+                let args = if copy {
+                    planner::copy_args(&encode_material, trim, &plan, &output_text, fast)
+                } else {
+                    planner::encode_args(
+                        &encode_material,
+                        trim,
+                        &plan,
+                        &output_text,
+                        *pass,
+                        &passlog,
+                        null_target,
+                    )?
+                };
+                // Без предела времени, как в 0.4.9: длинная демка на процессоре кодируется
+                // часами; зависший кодировщик снимает отмена.
+                let ran = run_fn(
+                    &options.ffmpeg.ffmpeg,
+                    &args,
+                    &RunOptions {
+                        cwd: Some(job_dir),
+                        cancel: Some(cancel),
+                        on_progress: Some(&on_encode),
+                        on_spawn: options.on_spawn,
+                        ..RunOptions::default()
+                    },
+                );
+                match ran {
+                    // Под оглавление не хватило места, или этот FFmpeg так не умеет: обычный
+                    // перенос, он пишет файл заново.
+                    Err(error) if fast && !cancel() => {
+                        fast = false;
+                        if let Some(logger) = options.logger {
+                            logger.warn(&format!(
+                                "[demo] {}: быстрый перенос не удался ({}: {}) — повторяю обычным",
+                                options.id, error.code, error.message
+                            ));
+                        }
+                    }
+                    ran => {
+                        ran?;
+                        break;
+                    }
+                }
+            }
         }
         aborted()?;
         let size = fs::metadata(&output)
@@ -948,7 +1083,12 @@ fn run_in(options: &JobOptions, job_dir: &Path) -> Result<JobResult, DemoError> 
             .unwrap_or_else(|| math_round(length * f64::from(settings.fps))),
         render_seconds,
         height: f64::from(settings.height),
-        preset: plan.preset.clone(),
+        // Перенос без кодирования — свой замер скорости, не замер кодировщика.
+        preset: if copy {
+            "copy".to_owned()
+        } else {
+            plan.preset.clone()
+        },
         gpu: plan.encoder != planner::CPU_ENCODER,
         output_frames: math_round(plan.output_duration * f64::from(plan.fps)) * f64::from(attempts),
         encode_seconds,

@@ -7,12 +7,13 @@ mod common;
 use hlsr_core::js::Platform;
 use hlsr_core::logger::MemoryLogger;
 use hlsr_core::store::Store;
+use hlsr_delivery::manifests::local_config_of;
 use hlsr_delivery::ports::{Dialogs, OpenDialog, SaveDialog, Shell, ShortcutLink};
 use hlsr_delivery::providers::BoxFuture;
 use hlsr_demo::api::{self, CHANNELS, Caps, DemoApi, DemoEvent, DemoOptions, RenderGame};
 use hlsr_demo::errors::DemoError;
 use hlsr_demo::jobs::{Adapter, Material, RenderRequest};
-use hlsr_demo::library::Described;
+use hlsr_demo::library::{Described, GameContext};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -118,6 +119,8 @@ struct Fx {
     dialogs: Arc<FakeDialogs>,
     trashed: Arc<Mutex<Vec<PathBuf>>>,
     store: Arc<Mutex<Store>>,
+    /// Установленные игры: id и папка.
+    games: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Fx {
@@ -154,9 +157,21 @@ fn fx_in(
     let shell = Arc::new(FakeShell::default());
     let dialogs = Arc::new(FakeDialogs::default());
     let trashed = Arc::new(Mutex::new(Vec::new()));
+    let games: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let api = DemoApi::new(DemoOptions {
         store: store.clone(),
-        games: Box::new(Vec::new),
+        games: {
+            let games = games.clone();
+            Box::new(move || {
+                let games = games.lock().unwrap();
+                let context = |(game_id, install_path): &(String, String)| GameContext {
+                    game_id: game_id.clone(),
+                    install_path: install_path.clone(),
+                    config: local_config_of(game_id).expect("игра из манифестов"),
+                };
+                games.iter().map(context).collect()
+            })
+        },
         tools: Box::new(|| None),
         dialogs: dialogs.clone(),
         shell: shell.clone(),
@@ -185,6 +200,7 @@ fn fx_in(
         dialogs,
         trashed,
         store,
+        games,
     }
 }
 
@@ -203,6 +219,35 @@ fn timeline(source_id: &str) -> Value {
         "source": {"id": source_id, "game": "hl1", "map": "c1a0", "files": ["a.dem"]},
         "markers": [{"t": 0, "type": "map", "label": "c1a0", "sourceTime": 0}],
     })
+}
+
+/// Запись из папки игры: `demo-inspect` отдаёт путь демки внутри папки игры (`file`) — по нему
+/// вкладка пакует и удаляет; полного пути в ответе нет.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn game_record_segments_carry_the_path_inside_the_game_folder() {
+    let fx = fx(None, true, Vec::new());
+    let install = fx.path("Games").join("hl1-won");
+    let mod_dir = install.join("Half-Life").join("valve_WON");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    let demo = common::goldsrc(&json!({"netProtocol": 47}));
+    std::fs::write(mod_dir.join("solo.dem"), demo).unwrap();
+    let game = ("hl1-won".to_owned(), install.to_string_lossy().into_owned());
+    fx.games.lock().unwrap().push(game);
+
+    let list = fx.call("demo-list", json!([])).await;
+    let items = list["items"].as_array().expect("список");
+    let item = items.iter().find(|item| item["source"] == "game");
+    let id = item.expect("запись игры")["id"].clone();
+    let detail = fx.call("demo-inspect", json!([id])).await;
+    assert_eq!(detail["status"], "ok", "{detail}");
+    assert_eq!(
+        detail["segments"][0]["file"],
+        "Half-Life/valve_WON/solo.dem"
+    );
+    assert!(
+        detail["segments"][0].get("path").is_none(),
+        "полный путь в окно не уходит"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -237,9 +282,9 @@ async fn channels_of_the_demo_page_answer_like_0_4_9() {
     assert_eq!(settings["defaultOutputDir"], json!(videos));
     assert_eq!(
         settings["preview"],
-        json!({"keyhud": true, "hud": true, "ownConfig": true, "ownHud": true})
+        json!({"keyhud": true, "hud": true, "ownConfig": true, "ownHud": true, "music": true})
     );
-    assert_eq!(settings["settings"]["preset"], "quality");
+    assert_eq!(settings["settings"]["preset"], "youtube");
     assert_eq!(
         fx.call("demo-rendered-list", json!([])).await,
         json!({"status": "ok", "outputDir": videos, "items": []})
@@ -269,10 +314,14 @@ async fn channels_of_the_demo_page_answer_like_0_4_9() {
         detail["segments"][0].get("path").is_none(),
         "путь в окно не уходит"
     );
+    assert!(
+        detail["segments"][0].get("file").is_none(),
+        "пути в папке игры у ручной записи нет"
+    );
     assert_eq!(detail["render"]["ok"], true, "подставной рендер готов");
     assert_eq!(
         detail["render"]["view"],
-        json!({"keyhud": false, "hud": false, "ownConfig": false, "ownHud": false})
+        json!({"keyhud": false, "hud": false, "ownConfig": false, "ownHud": false, "music": false})
     );
     assert!(detail["markers"].is_array());
     assert_eq!(
@@ -557,7 +606,8 @@ async fn render_hooks_mute_resets_and_start_cleanup() {
     assert_eq!(
         detail["render"],
         json!({"ok": false, "code": "BXTRS_MISSING",
-            "view": {"keyhud": true, "hud": true, "ownConfig": false, "ownHud": false}})
+            "view": {"keyhud": true, "hud": true, "ownConfig": false, "ownHud": false,
+                "music": false}})
     );
 
     fx.api.dispose();

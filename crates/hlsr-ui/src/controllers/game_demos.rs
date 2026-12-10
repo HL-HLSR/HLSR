@@ -2,6 +2,9 @@
 //! дата и размер, «скопировать команду» и удаление (HL1), упаковка выбранных в zip с процентом,
 //! «Показать», ссылки speedrun.com и Google Drive. Черновик настроек не трогает.
 //!
+//! Раздела в «Персонализации» больше нет (10.12.2026): упаковку в zip и удаление зовёт вкладка
+//! «Демо» ([`super::demo_panel::ItemFiles`]) для выбранной записи, этим же состоянием.
+//!
 //! Без окна и без каналов: вид зовёт `game-demos-list`, `game-demos-pack`, `game-runs-delete`…
 //! и отдаёт ответы сюда (`*_done`), как `await ipcRenderer.invoke(…)` компонента.
 
@@ -102,7 +105,7 @@ pub enum PackNext {
 }
 
 /// Состояние раздела (`data()`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GameDemos {
     pub demos: Vec<Demo>,
     chosen: HashMap<String, bool>,

@@ -1,6 +1,6 @@
 {
   "id": "configs/tour-export",
-  "state": "Обучение Ghosting по «?», шаг 6 из 10: «Экспорт конфига» в подвале «Конфига»",
+  "state": "Обучение Ghosting по «?», шаг 6 из 9: «Экспорт конфига» в подвале «Конфига»",
   "base": "configs/_base",
   "steps": [
     {"click": {"css": ".launcher-topbar__tab:nth-child(3)", "view": "topbar-tab-configs"}},

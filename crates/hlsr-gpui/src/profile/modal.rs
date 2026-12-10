@@ -843,8 +843,8 @@ impl Render for ProfileModal {
             ring(zoom, 1., theme.color("l-modal-border")),
             shadow(zoom, 0., 24., 72., 0., gpui::black().opacity(0.6)),
         ];
-        // Рамка подписчика: свечение внутри (под содержимым) и снаружи.
-        let glow = if view.subscriber {
+        // Рамка поддержки: свечение внутри (под содержимым) и снаружи.
+        let glow = if view.support_frame {
             Some([
                 (56, 189, 248, 0.22),
                 (56, 189, 248, 0.35),
@@ -873,7 +873,7 @@ impl Render for ProfileModal {
             shadows.splice(0..0, glows.iter().cloned());
         }
         let neon_layer = view
-            .subscriber
+            .support_frame
             .then(|| neon("profile-neon", SUBSCRIBER, radius, zoom));
         let close_label = self.t("#L_CLOSE");
         let close_focus = self.close.clone();

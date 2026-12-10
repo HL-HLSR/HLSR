@@ -4,7 +4,7 @@
 //! Перевод времени клипа ↔ времени демо — `demo_tool::{demo_time_at, video_time_at}`.
 
 use super::boot::Translate;
-use super::demo_tool::{ClipRange, clock, demo_time_at, marker_text, video_time_at};
+use super::demo_tool::{ClipRange, clock, demo_time_at, marker_shown, marker_text, video_time_at};
 use super::jsv;
 use serde_json::Value;
 
@@ -189,11 +189,11 @@ impl Player {
         jsv::round(demo_time * 1000.) / 1000.
     }
 
-    /// Метка не дальше [`SNAP_PX`] от `x` на шкале шириной `width` (CSS px); ближайшая.
+    /// Видимая метка не дальше [`SNAP_PX`] от `x` на шкале шириной `width` (CSS px); ближайшая.
     pub fn marker_near<'a>(&self, x: f64, width: f64, p: &Props<'a>) -> Option<&'a Value> {
         let length = self.length(p);
         let mut best: Option<(&Value, f64)> = None;
-        for marker in p.markers {
+        for marker in p.markers.iter().filter(|marker| marker_shown(marker)) {
             let t = jsv::num(jsv::prop(marker, "t")).unwrap_or(f64::NAN);
             let distance = (t / length * width - x).abs();
             if distance <= SNAP_PX && best.is_none_or(|(_, near)| distance < near) {
@@ -239,11 +239,11 @@ impl Player {
             self.marker_near(x, width, p)
         };
         let near_t = near.and_then(|near| jsv::num(jsv::prop(near, "t")));
-        // Все метки этой точки: на одном стыке бывают карта, глава и таймер.
+        // Все видимые метки этой точки: на одном стыке бывают карта и глава.
         let label = near.map_or_else(String::new, |_| {
             p.markers
                 .iter()
-                .filter(|marker| jsv::num(jsv::prop(marker, "t")) == near_t)
+                .filter(|marker| marker_shown(marker) && jsv::num(jsv::prop(marker, "t")) == near_t)
                 .map(|marker| marker_text(marker, t))
                 .collect::<Vec<_>>()
                 .join(" · ")
@@ -385,6 +385,8 @@ mod tests {
             json!({"t": 0, "type": "map", "label": "c1a0", "sourceTime": 20}),
             json!({"t": 15, "type": "saveload", "label": "2", "sourceTime": 60}),
             json!({"t": 15, "type": "timer", "label": "1:00", "sourceTime": 60}),
+            json!({"t": 15, "type": "chapter", "label": "x", "sourceTime": 60}),
+            json!({"t": 24, "type": "timer", "label": "1:18", "sourceTime": 78}),
         ]
     }
 
@@ -479,11 +481,13 @@ mod tests {
         assert_eq!(player.track_move(144., 300., &p, &tr), None);
         let hover = player.hover.clone().unwrap();
         assert_eq!(hover.time, "0:15.0");
-        assert_eq!(
-            hover.label,
-            "#L_DEMO_MARK_SAVELOAD(2) · #L_DEMO_MARK_TIMER(1:00)"
-        );
-        assert_eq!((hover.kind.as_str(), hover.left), ("saveload", 0.48));
+        // Загрузка сейва и таймер той же точки в подсказку не идут.
+        assert_eq!(hover.label, "#L_DEMO_MARK_CHAPTER(x)");
+        assert_eq!((hover.kind.as_str(), hover.left), ("chapter", 0.48));
+        // У одной метки таймера (24 с — 240 px) привязки нет.
+        player.track_move(240., 300., &p, &tr);
+        let hover = player.hover.clone().unwrap();
+        assert_eq!((hover.time.as_str(), hover.label.as_str()), ("0:24.0", ""));
         // 7 px — уже мимо: время под курсором, без подписи.
         player.track_move(143., 300., &p, &tr);
         let hover = player.hover.clone().unwrap();

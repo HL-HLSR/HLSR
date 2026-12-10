@@ -29,6 +29,7 @@ pub mod api;
 pub mod errors;
 pub mod estimate;
 pub mod ffmpeg;
+pub mod frame_pipe;
 pub mod game_render;
 pub mod ghosting;
 pub mod ghrender;

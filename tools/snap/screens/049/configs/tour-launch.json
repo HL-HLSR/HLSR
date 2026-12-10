@@ -1,6 +1,6 @@
 {
   "id": "configs/tour-launch",
-  "state": "Обучение Ghosting по «?», шаг 8 из 10: «Параметры запуска» в списке слева",
+  "state": "Обучение Ghosting по «?», шаг 8 из 9: «Параметры запуска» в списке слева",
   "base": "configs/_base",
   "steps": [
     {"click": {"css": ".launcher-topbar__tab:nth-child(3)", "view": "topbar-tab-configs"}},

@@ -150,8 +150,11 @@ impl SettingsState {
         let t = |key: &str| tr(key, &[]);
         let mode = self.picker_mode();
         let subscriber = prop(&self.perks, "subscriber").filter(|v| v.is_object());
-        let subscriber_active = subscriber.is_some_and(|s| truthy(prop(s, "active")));
+        // Донаты от 1000 ₽: поддержка навсегда, строка не «Подписка закончилась».
+        let lifetime = prop(&self.perks, "lifetime") == Some(&Value::Bool(true));
+        let subscriber_active = lifetime || subscriber.is_some_and(|s| truthy(prop(s, "active")));
         let subscriber_text = match subscriber {
+            _ if lifetime => t("#L_RUNNER_STYLE_LIFETIME"),
             None => String::new(),
             Some(_) if !subscriber_active => t("#L_RUNNER_STYLE_SUB_ENDED"),
             Some(sub) => {

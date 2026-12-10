@@ -6,14 +6,14 @@
 
 **Современный и самый удобный лаунчер со сборками Half-Life.**
 
-[![release](https://img.shields.io/github/v/release/HL-HLSR/HLSR-Releases?label=release&color=7c3aed)](https://github.com/HL-HLSR/HLSR-Releases/releases/latest)
-[![downloads](https://img.shields.io/github/downloads/HL-HLSR/HLSR-Releases/total?label=downloads&color=7c3aed)](https://github.com/HL-HLSR/HLSR-Releases/releases)
+[![release](https://img.shields.io/github/v/release/HL-HLSR/HLSR?label=release&color=7c3aed)](https://github.com/HL-HLSR/HLSR/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/HL-HLSR/HLSR/total?label=downloads&color=7c3aed)](https://github.com/HL-HLSR/HLSR/releases)
 [![rust](https://img.shields.io/badge/Rust-1.98-ea580c)](#build)
 [![ui](https://img.shields.io/badge/UI-GPUI-0f766e)](https://github.com/zed-industries/zed/tree/main/crates/gpui)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4)](#requirements)
 [![license](https://img.shields.io/badge/license-GPL--3.0-7c3aed)](LICENSE)
 
-### [Скачать последнюю версию](https://github.com/HL-HLSR/HLSR-Releases/releases/latest)
+### [Скачать последнюю версию](https://github.com/HL-HLSR/HLSR/releases/latest)
 
 Установщик для Windows и AppImage для Linux. Дальше лаунчер обновляется сам.
 
@@ -58,7 +58,7 @@ HLSR расшифровывается как **H**alf-**L**ife **S**peed**R**un.
 ## 🔵 Официальный лаунчер и свой
 
 Официальные сборки выходят только в
-[HLSR-Releases](https://github.com/HL-HLSR/HLSR-Releases/releases) и на
+[выпусках этого репозитория](https://github.com/HL-HLSR/HLSR/releases) и на
 [hlsr.pro](https://hlsr.pro). Подписать сборку может только @prolert, и
 лаунчер проверяет эту подпись при каждом обновлении. Наших ключей в
 репозитории нет, для сборки и тестов они не нужны: тесты работают на

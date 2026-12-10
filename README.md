@@ -6,14 +6,14 @@
 
 **A modern and the most convenient launcher for Half-Life speedrun builds.**
 
-[![release](https://img.shields.io/github/v/release/HL-HLSR/HLSR-Releases?label=release&color=7c3aed)](https://github.com/HL-HLSR/HLSR-Releases/releases/latest)
-[![downloads](https://img.shields.io/github/downloads/HL-HLSR/HLSR-Releases/total?label=downloads&color=7c3aed)](https://github.com/HL-HLSR/HLSR-Releases/releases)
+[![release](https://img.shields.io/github/v/release/HL-HLSR/HLSR?label=release&color=7c3aed)](https://github.com/HL-HLSR/HLSR/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/HL-HLSR/HLSR/total?label=downloads&color=7c3aed)](https://github.com/HL-HLSR/HLSR/releases)
 [![rust](https://img.shields.io/badge/Rust-1.98-ea580c)](#build)
 [![ui](https://img.shields.io/badge/UI-GPUI-0f766e)](https://github.com/zed-industries/zed/tree/main/crates/gpui)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4)](#requirements)
 [![license](https://img.shields.io/badge/license-GPL--3.0-7c3aed)](LICENSE)
 
-### [Download the latest release](https://github.com/HL-HLSR/HLSR-Releases/releases/latest)
+### [Download the latest release](https://github.com/HL-HLSR/HLSR/releases/latest)
 
 An installer for Windows and an AppImage for Linux. After that the launcher updates itself.
 
@@ -58,7 +58,7 @@ And more.
 ## 🔵 The official launcher and your own
 
 Official builds come out only in
-[HLSR-Releases](https://github.com/HL-HLSR/HLSR-Releases/releases) and on
+[the releases of this repository](https://github.com/HL-HLSR/HLSR/releases) and on
 [hlsr.pro](https://hlsr.pro). Only @prolert can sign a build, and the launcher
 checks that signature on every update. Our keys are not in this repository,
 and you don't need them to build or test: the tests use test keys.

@@ -963,6 +963,34 @@ impl Render for RunnerSettingsTab {
             {
                 body.push(picker(picked, width, &tr, window, cx));
             }
+            // Рамка поддержки: подписка или донаты от 1000 ₽, выключается здесь.
+            if let Some(item) = &view.support_frame {
+                let flag = item.flag;
+                let weak = cx.weak_entity();
+                body.push(
+                    row(
+                        texts(
+                            label(item.label.clone(), &theme),
+                            vec![hint(item.hint.clone(), item.error, &theme)],
+                        ),
+                        Some(
+                            toggle(SharedString::from("rs-support-frame"), item.on)
+                                .disabled(item.disabled)
+                                .label(item.label.clone())
+                                .on_change(move |on, _, cx| {
+                                    weak.update(cx, |this, cx| {
+                                        let effects = this.state.set_privacy(flag, !*on);
+                                        this.run(effects, cx);
+                                    })
+                                    .ok();
+                                })
+                                .into_any_element(),
+                        ),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+            }
             // Привязка Telegram — только в официальной сборке.
             if crate::shell::root::official(cx) {
                 body.push(self.telegram(&view, &tr, &theme, window, cx));

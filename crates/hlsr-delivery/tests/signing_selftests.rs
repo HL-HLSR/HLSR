@@ -115,14 +115,14 @@ fn launcher_channel_urls_for_each_platform() {
         endpoints::launcher_for(Platform::Linux).channel_urls,
         [
             "https://hlsr.pro/downloads/launcher/linux/stable/launcher-channel.json",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/download/linux-stable/launcher-channel.json",
+            "https://github.com/HL-HLSR/HLSR/releases/download/linux-stable/launcher-channel.json",
         ]
     );
     assert_eq!(
         endpoints::launcher_for(Platform::Win32).channel_urls,
         [
             "https://hlsr.pro/downloads/launcher/stable/launcher-channel.json",
-            "https://github.com/HL-HLSR/HLSR-Releases/releases/latest/download/launcher-channel.json",
+            "https://github.com/HL-HLSR/HLSR/releases/download/win-stable/launcher-channel.json",
         ]
     );
 }
