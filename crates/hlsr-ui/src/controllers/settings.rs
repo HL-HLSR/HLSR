@@ -90,7 +90,7 @@ pub struct Item {
     pub label: String,
 }
 
-/// `languages`: русский и английский (подписи — на своём языке).
+/// `languages`: русский, английский и украинский (подписи — на своём языке).
 pub fn language_items() -> Vec<Item> {
     vec![
         Item {
@@ -100,6 +100,10 @@ pub fn language_items() -> Vec<Item> {
         Item {
             id: "en".into(),
             label: "English".into(),
+        },
+        Item {
+            id: "uk".into(),
+            label: "Українська".into(),
         },
     ]
 }
@@ -751,6 +755,7 @@ mod tests {
         assert_eq!(normalize_speed_limit(&json!(50)), 50);
         assert_eq!(normalize_speed_limit(&json!("5")), 0);
         assert_eq!(language_label("ru"), "Русский");
+        assert_eq!(language_label("uk"), "Українська");
         assert_eq!(language_label("de"), "de");
     }
 

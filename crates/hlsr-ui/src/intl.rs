@@ -6,8 +6,9 @@
 //!
 //! Шаблоны дат, названия месяцев, AM/PM, разделители и суффиксы — из
 //! выгрузки; округление и группировка — правила ICU (`halfExpand`, группы по 3,
-//! `minimumGroupingDigits`, у compact — MIN2). Языки — ru и en интерфейса;
-//! функции «по локали системы» (`toLocaleTimeString([])`, `toLocaleString()`)
+//! `minimumGroupingDigits`, у compact — MIN2). Языки — ru и en интерфейса
+//! (uk пользуется английскими данными ICU — в выгрузке его нет); функции
+//! «по локали системы» (`toLocaleTimeString([])`, `toLocaleString()`)
 //! берут образцы ru-RU, en-GB или en-US ([`system_tag`]).
 
 use chrono::{Datelike, TimeZone, Timelike};
@@ -93,8 +94,15 @@ pub struct Country {
     pub label: String,
 }
 
+/// Данные ICU языка. Выгрузка И4 покрывает ru и en; для украинского —
+/// английские шаблоны дат, чисел и названия стран (отступление выгрузки, как
+/// [`system_tag`]).
 fn locale(lang: Language) -> &'static LocaleData {
-    &INTL.locales[lang.code()]
+    let locales = &INTL.locales;
+    locales
+        .get(lang.code())
+        .or_else(|| locales.get("en"))
+        .expect("в выгрузке есть en")
 }
 
 // ---------------------------------------------------------------- даты
@@ -157,12 +165,13 @@ pub fn format_date_in<Tz: TimeZone>(lang: Language, style: DateStyle, ms: f64, t
 
 /// Локаль Chromium по умолчанию для функций «по локали системы»: из выгрузки
 /// есть ru-RU, en-GB и en-US. 0.4.7 брала язык ОС; здесь — язык интерфейса
-/// (ru → ru-RU, en → en-US, локаль Chromium по умолчанию), отступление
-/// выгрузки И4.
+/// (ru → ru-RU, en → en-US, uk → uk-UA, отступление выгрузки И4); локали нет
+/// в выгрузке — форматирование en-US ([`format_system_date_in`]).
 pub fn system_tag(lang: Language) -> &'static str {
     match lang {
         Language::Ru => "ru-RU",
         Language::En => "en-US",
+        Language::Uk => "uk-UA",
     }
 }
 
@@ -472,8 +481,8 @@ impl Plural {
     }
 }
 
-/// Правила CLDR 48 для ru и en по операндам числа (i — целая часть, v — число
-/// видимых знаков после запятой в кратчайшей записи).
+/// Правила CLDR 48 для ru, uk и en по операндам числа (i — целая часть, v — число
+/// видимых знаков после запятой в кратчайшей записи). Правила ru и uk совпадают.
 pub fn plural(lang: Language, x: f64) -> Plural {
     if !x.is_finite() {
         return Plural::Other;
@@ -489,7 +498,7 @@ pub fn plural(lang: Language, x: f64) -> Plural {
                 Plural::Other
             }
         }
-        Language::Ru => {
+        Language::Ru | Language::Uk => {
             if fraction_digits != 0 {
                 return Plural::Other;
             }
@@ -558,5 +567,30 @@ mod tests {
         assert_eq!(country_name(Language::En, "RU"), "Russia");
         assert_eq!(country_name(Language::En, ""), "");
         assert_eq!(country_name(Language::En, "ZZ"), "ZZ");
+    }
+
+    #[test]
+    fn ukrainian_uses_english_icu_data_and_cldr_plural() {
+        // В выгрузке И4 только ru и en: у украинского английские данные ICU.
+        assert_eq!(system_tag(Language::Uk), "uk-UA");
+        assert_eq!(country_name(Language::Uk, "RU"), "Russia");
+        assert_eq!(
+            format_number(Language::Uk, 1234.5),
+            format_number(Language::En, 1234.5)
+        );
+        // CLDR 48: правила uk совпадают с ru (one: i%10=1 и i%100≠11 и т. д.).
+        for (x, want) in [
+            (0.0, "many"),
+            (1.0, "one"),
+            (2.0, "few"),
+            (5.0, "many"),
+            (11.0, "many"),
+            (12.0, "many"),
+            (21.0, "one"),
+            (22.0, "few"),
+            (1.5, "other"),
+        ] {
+            assert_eq!(plural(Language::Uk, x).as_str(), want, "{x}");
+        }
     }
 }

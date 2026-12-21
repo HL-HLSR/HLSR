@@ -1,4 +1,4 @@
-//! Строки интерфейса: `locales/{en,ru}.json` → таблица для `tr()` в Rust.
+//! Строки интерфейса: `locales/{en,ru,uk}.json` → таблица для `tr()` в Rust.
 
 use crate::{BuildError, TargetOs, invalid, write_if_changed};
 use serde_json::Value;
@@ -16,57 +16,76 @@ pub struct Resolved {
     pub ru: Vec<(String, String)>,
     /// Ключи, для которых в `ru` взята английская строка.
     pub ru_from_en: Vec<String>,
+    /// Как `ru`, но для украинского.
+    pub uk: Vec<(String, String)>,
+    /// Ключи, для которых в `uk` взята английская строка.
+    pub uk_from_en: Vec<String>,
 }
 
-/// Прочитать `en.json` и `ru.json` и выбрать вариант для `os`.
+/// Прочитать `en.json`, `ru.json` и `uk.json` и выбрать вариант для `os`.
 ///
 /// Значение — строка или `{"windows": …, "linux": …}`. Пустая или отсутствующая
-/// строка `ru` заменяется английской, как `LocalizationHelper.get` в 0.4.7;
-/// ключ попадает в `ru_from_en`. Ошибка: ключ есть в `ru`, но нет в `en`;
+/// строка перевода заменяется английской, как `LocalizationHelper.get` в 0.4.7;
+/// ключ попадает в `*_from_en`. Ошибка: ключ есть в переводе, но нет в `en`;
 /// пустая строка в `en` (0.4.7 показал бы вместо неё сам ключ).
-pub fn resolve(en: &Path, ru: &Path, os: TargetOs) -> Result<Resolved, BuildError> {
+pub fn resolve(en: &Path, ru: &Path, uk: &Path, os: TargetOs) -> Result<Resolved, BuildError> {
     let en_list = read_locale(en, os)?;
-    let ru_list = read_locale(ru, os)?;
-
     if let Some((key, _)) = en_list.iter().find(|(_, text)| text.is_empty()) {
         return Err(invalid(en, format!("{key}: пустая строка")));
     }
+    let (ru, ru_from_en) = merge(&en_list, read_locale(ru, os)?, ru)?;
+    let (uk, uk_from_en) = merge(&en_list, read_locale(uk, os)?, uk)?;
+    Ok(Resolved {
+        en: en_list,
+        ru,
+        ru_from_en,
+        uk,
+        uk_from_en,
+    })
+}
+
+/// Список в порядке `en` и ключи, для которых взята английская строка.
+type Merged = (Vec<(String, String)>, Vec<String>);
+
+/// Проверить перевод относительно `en` и собрать его в порядке `en` с
+/// английским фолбэком для пустых и отсутствующих строк.
+fn merge(
+    en_list: &[(String, String)],
+    list: Vec<(String, String)>,
+    path: &Path,
+) -> Result<Merged, BuildError> {
     let en_keys: HashSet<&str> = en_list.iter().map(|(key, _)| key.as_str()).collect();
-    let extra: Vec<&str> = ru_list
+    let extra: Vec<&str> = list
         .iter()
         .map(|(key, _)| key.as_str())
         .filter(|key| !en_keys.contains(key))
         .collect();
     if !extra.is_empty() {
         return Err(invalid(
-            ru,
+            path,
             format!("ключей нет в en.json: {}", extra.join(", ")),
         ));
     }
 
-    let ru_map: HashMap<&str, &str> = ru_list
+    let map: HashMap<&str, &str> = list
         .iter()
         .map(|(key, text)| (key.as_str(), text.as_str()))
         .collect();
-    let mut ru_from_en = Vec::new();
-    let ru = en_list
+    let mut from_en = Vec::new();
+    let merged = en_list
         .iter()
         .map(|(key, en_text)| {
-            let text = match ru_map.get(key.as_str()) {
+            let text = match map.get(key.as_str()) {
                 Some(text) if !text.is_empty() => text.to_string(),
                 _ => {
-                    ru_from_en.push(key.clone());
+                    from_en.push(key.clone());
                     en_text.clone()
                 }
             };
             (key.clone(), text)
         })
         .collect();
-    Ok(Resolved {
-        en: en_list,
-        ru,
-        ru_from_en,
-    })
+    Ok((merged, from_en))
 }
 
 fn read_locale(path: &Path, os: TargetOs) -> Result<Vec<(String, String)>, BuildError> {
@@ -106,14 +125,19 @@ fn read_locale(path: &Path, os: TargetOs) -> Result<Vec<(String, String)>, Build
         .collect()
 }
 
-/// Файл Rust с `EN` и `RU`: пары (ключ, текст 0.4.7 с `%N%`), по возрастанию
-/// ключа — для двоичного поиска. Неизменившийся файл не перезаписывается.
+/// Файл Rust с `EN`, `RU` и `UK`: пары (ключ, текст 0.4.7 с `%N%`), по
+/// возрастанию ключа — для двоичного поиска. Неизменившийся файл не
+/// перезаписывается.
 pub fn write_rust_table(path: &Path, resolved: &Resolved) -> io::Result<()> {
     let mut out = String::from(
         "// Сгенерировано hlsr-ui-build из locales/*.json, не править.\n\
          // Пары отсортированы по ключу для двоичного поиска.\n",
     );
-    for (name, list) in [("EN", &resolved.en), ("RU", &resolved.ru)] {
+    for (name, list) in [
+        ("EN", &resolved.en),
+        ("RU", &resolved.ru),
+        ("UK", &resolved.uk),
+    ] {
         let mut sorted: Vec<&(String, String)> = list.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
         let _ = write!(out, "\npub static {name}: &[(&str, &str)] = &[\n");
@@ -144,11 +168,17 @@ mod tests {
         path
     }
 
-    fn resolve_text(en: &str, ru: &str, os: TargetOs) -> Result<Resolved, crate::BuildError> {
+    fn resolve_text(
+        en: &str,
+        ru: &str,
+        uk: &str,
+        os: TargetOs,
+    ) -> Result<Resolved, crate::BuildError> {
         let tmp = tempfile::tempdir().unwrap();
         let en = write(tmp.path(), "en.json", en);
         let ru = write(tmp.path(), "ru.json", ru);
-        resolve(&en, &ru, os)
+        let uk = write(tmp.path(), "uk.json", uk);
+        resolve(&en, &ru, &uk, os)
     }
 
     fn pairs(list: &[(String, String)]) -> Vec<(&str, &str)> {
@@ -156,17 +186,21 @@ mod tests {
     }
 
     #[test]
-    fn platform_variants_and_ru_fallback() {
+    fn platform_variants_and_translation_fallback() {
         let en = r##"{"#A": {"windows": "W", "linux": "L"}, "#B": "b", "#C": "c"}"##;
         let ru = r##"{"#A": {"windows": "Ш", "linux": "Л"}, "#B": ""}"##;
-        let r = resolve_text(en, ru, TargetOs::Linux).unwrap();
+        let uk = r##"{"#A": {"windows": "У", "linux": "Л"}, "#B": ""}"##;
+        let r = resolve_text(en, ru, uk, TargetOs::Linux).unwrap();
         assert_eq!(pairs(&r.en), [("#A", "L"), ("#B", "b"), ("#C", "c")]);
         assert_eq!(pairs(&r.ru), [("#A", "Л"), ("#B", "b"), ("#C", "c")]);
         assert_eq!(r.ru_from_en, ["#B", "#C"]);
+        assert_eq!(pairs(&r.uk), [("#A", "Л"), ("#B", "b"), ("#C", "c")]);
+        assert_eq!(r.uk_from_en, ["#B", "#C"]);
 
-        let r = resolve_text(en, ru, TargetOs::Windows).unwrap();
+        let r = resolve_text(en, ru, uk, TargetOs::Windows).unwrap();
         assert_eq!(pairs(&r.en)[0], ("#A", "W"));
         assert_eq!(pairs(&r.ru)[0], ("#A", "Ш"));
+        assert_eq!(pairs(&r.uk)[0], ("#A", "У"));
     }
 
     #[test]
@@ -180,11 +214,16 @@ mod tests {
             ("[]", ok, "объект"),
             ("{", ok, "JSON"),
         ] {
-            let error = resolve_text(en, ru, TargetOs::Linux)
+            let error = resolve_text(en, ru, ok, TargetOs::Linux)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(what), "{en} / {ru}: {error}");
         }
+        // Лишний ключ ловится и в uk.json.
+        let error = resolve_text(ok, ok, r##"{"#A": "а", "#Z": "з"}"##, TargetOs::Linux)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("#Z"), "{error}");
     }
 
     #[test]
@@ -197,6 +236,8 @@ mod tests {
             ],
             ru: vec![("#B".into(), "б".into()), ("#A".into(), "а".into())],
             ru_from_en: vec![],
+            uk: vec![("#B".into(), "б".into()), ("#A".into(), "а".into())],
+            uk_from_en: vec![],
         };
         let path = tmp.path().join("strings.rs");
         write_rust_table(&path, &resolved).unwrap();
@@ -217,6 +258,8 @@ mod tests {
             en: vec![("#A".into(), "a".into())],
             ru: vec![("#A".into(), "а".into())],
             ru_from_en: vec![],
+            uk: vec![("#A".into(), "а".into())],
+            uk_from_en: vec![],
         };
         let table = tmp.path().join("strings.rs");
         write_rust_table(&table, &resolved).unwrap();
@@ -234,11 +277,19 @@ mod tests {
     #[test]
     fn real_locales_resolve_for_both_targets() {
         for os in [TargetOs::Windows, TargetOs::Linux] {
-            let r = resolve(&ui("locales/en.json"), &ui("locales/ru.json"), os).unwrap();
-            // 2398 строк рендерера, 2 трея и 113 окон установщика и апдейтера.
-            assert_eq!(r.en.len(), 2513);
-            assert_eq!(r.ru.len(), 2513);
+            let r = resolve(
+                &ui("locales/en.json"),
+                &ui("locales/ru.json"),
+                &ui("locales/uk.json"),
+                os,
+            )
+            .unwrap();
+            // 2406 строк рендерера, 2 трея и 113 окон установщика и апдейтера.
+            assert_eq!(r.en.len(), 2521);
+            assert_eq!(r.ru.len(), 2521);
+            assert_eq!(r.uk.len(), 2521);
             assert!(r.ru_from_en.is_empty());
+            assert!(r.uk_from_en.is_empty());
         }
     }
 }

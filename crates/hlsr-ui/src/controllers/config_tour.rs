@@ -228,7 +228,7 @@ mod tests {
             }
         }
         // Тексты шагов и кнопок есть в ru и en, без тире.
-        for lang in [Language::Ru, Language::En] {
+        for lang in [Language::Ru, Language::En, Language::Uk] {
             for key in &keys {
                 let text = tr(lang, key, &[]);
                 assert!(!text.is_empty() && text != *key, "{key} {lang:?}");

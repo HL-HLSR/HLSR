@@ -403,7 +403,7 @@ fn run(scenario: &Value) -> Run {
                 // незнакомый язык — ничего; иначе язык оболочки и `syncUpdaterLanguage()`.
                 "setLanguage" => {
                     let id = text(0);
-                    if id != flows.language() && ["en", "ru"].contains(&id.as_str()) {
+                    if id != flows.language() && ["en", "ru", "uk"].contains(&id.as_str()) {
                         flows.language_changed(&id);
                         flows.sync_updater_language();
                         lang_rev += 1;

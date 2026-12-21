@@ -342,11 +342,11 @@ impl UpdaterMain {
 
     fn read_and_validate(&self) -> Result<Plan, UpdaterError> {
         let raw = read_plan_file(plan_path_from_argv(&self.config.argv).as_deref())?;
-        let language = if raw.get("language").and_then(Value::as_str) == Some("en") {
-            "en"
-        } else {
-            "ru"
-        };
+        let language = hlsr_core::language::window_code(
+            raw.get("language")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
         self.lock().language = language.to_owned();
         self.send(UpdaterEvent::Init {
             language: language.to_owned(),

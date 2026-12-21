@@ -204,10 +204,10 @@ impl UpdaterPage {
 
     /// `updater:init` `{language, targetVersion}`.
     pub fn init(&mut self, language: &str, target_version: &str) {
-        let lang = if language == "en" {
-            Language::En
-        } else {
-            Language::Ru
+        let lang = match language {
+            "en" => Language::En,
+            "uk" => Language::Uk,
+            _ => Language::Ru,
         };
         self.strings = Some(lang);
         self.view.language = lang;

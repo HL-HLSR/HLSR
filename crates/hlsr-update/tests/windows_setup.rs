@@ -309,6 +309,7 @@ fn return_setup_and_language() {
     );
     assert_eq!(setup::language("ru-RU", Some("HLSR-Setup-0.5.0.exe")), "ru");
     assert_eq!(setup::language("de-DE", None), "en");
+    assert_eq!(setup::language("uk-UA", None), "uk");
 }
 
 #[test]

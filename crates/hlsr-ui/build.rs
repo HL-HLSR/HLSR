@@ -1,4 +1,4 @@
-//! Строки `locales/{en,ru}.json` → таблица Rust `OUT_DIR/strings.rs` для `tr()`.
+//! Строки `locales/{en,ru,uk}.json` → таблица Rust `OUT_DIR/strings.rs` для `tr()`.
 
 use hlsr_ui_build::{TargetOs, locales};
 use std::env;
@@ -15,11 +15,15 @@ fn main() {
     let resolved = locales::resolve(
         &manifest.join("locales/en.json"),
         &manifest.join("locales/ru.json"),
+        &manifest.join("locales/uk.json"),
         os,
     )
     .unwrap_or_else(|error| panic!("{error}"));
     for key in &resolved.ru_from_en {
         println!("cargo:warning=ru.json: {key} — нет перевода, взята английская строка");
+    }
+    for key in &resolved.uk_from_en {
+        println!("cargo:warning=uk.json: {key} — нет перевода, взята английская строка");
     }
     if let Err(error) = locales::write_rust_table(&out.join("strings.rs"), &resolved) {
         panic!("запись в OUT_DIR: {error}");

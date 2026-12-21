@@ -245,12 +245,13 @@ impl PageInputs {
     }
 }
 
-/// Язык страницы: `strings[state.language] || strings.ru`.
+/// Язык страницы: `strings[state.language] || strings.ru` (украинский —
+/// `strings.uk`, как в лаунджере).
 pub fn language_of(state: &InstallerState) -> Language {
-    if state.language == "en" {
-        Language::En
-    } else {
-        Language::Ru
+    match state.language.as_str() {
+        "en" => Language::En,
+        "uk" => Language::Uk,
+        _ => Language::Ru,
     }
 }
 

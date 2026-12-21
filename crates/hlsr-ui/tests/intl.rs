@@ -98,6 +98,8 @@ fn system_locale_dates_match_electron() {
     report("даты по локали системы", failures, checked);
     assert_eq!(intl::system_tag(Language::Ru), "ru-RU");
     assert_eq!(intl::system_tag(Language::En), "en-US");
+    // uk-UA в выгрузке нет — форматирование падает на en-US.
+    assert_eq!(intl::system_tag(Language::Uk), "uk-UA");
 }
 
 #[test]

@@ -405,7 +405,13 @@ fn parse_int(part: &str) -> i64 {
 /// Выпуски `RELEASES` не новее версии лаунчера; первый — текущий.
 pub fn structured_changelog(language: &str, version: &str) -> Vec<Release> {
     let data = changelog_data();
-    let lang = if language == "en" { "en" } else { "ru" };
+    // Журнал выпусков собран только на ru и en; для украинского — английский
+    // (как у новостей и данных ICU).
+    let lang = match language {
+        "ru" => "ru",
+        "en" | "uk" => "en",
+        _ => "ru",
+    };
     let title = data.title.get(lang).map(String::as_str).unwrap_or_default();
     data.releases
         .iter()
@@ -431,7 +437,12 @@ pub fn structured_changelog(language: &str, version: &str) -> Vec<Release> {
 /// `buildChangelog(legacyHtml, language, version)`: выпуски не новее версии лаунчера (первый —
 /// текущий) и старый журнал (`#UI_CHANGELOG_CONTENT`, разобран выгрузкой `export-changelog.js`).
 pub fn build_changelog(language: &str, version: &str) -> Vec<Release> {
-    let lang = if language == "en" { "en" } else { "ru" };
+    // Как в [`structured_changelog`]: журнала на uk нет — английский.
+    let lang = match language {
+        "ru" => "ru",
+        "en" | "uk" => "en",
+        _ => "ru",
+    };
     let mut out = structured_changelog(language, version);
     out.extend(
         changelog_data()

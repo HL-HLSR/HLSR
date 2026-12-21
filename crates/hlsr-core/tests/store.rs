@@ -106,7 +106,8 @@ fn settings_rejects_non_integer_language_and_bad_types() {
         (json!(0), Some(Language::En)),
         (json!(1.0), Some(Language::Ru)), // Number.isInteger(1.0)
         (json!(1.5), None),
-        (json!(2), None),
+        (json!(2), Some(Language::Uk)),
+        (json!(3), None),
         (json!(-1), None),
         (Value::Null, None),
     ] {

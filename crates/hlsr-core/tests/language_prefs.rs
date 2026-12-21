@@ -1,6 +1,6 @@
 use hlsr_core::json_store::write_state;
 use hlsr_core::json_text::JsonFormat;
-use hlsr_core::language::{Language, ensure_language_with, pick_initial};
+use hlsr_core::language::{Language, ensure_language_with, pick_initial, window_code};
 use hlsr_core::launcher_prefs::{LauncherPrefs, PREFS_FILE, prefs_defaults, sanitize_prefs};
 use hlsr_core::paths::Paths;
 use hlsr_core::settings::Settings;
@@ -18,6 +18,21 @@ fn installer_origin_wins_then_system_locale() {
     assert_eq!(pick_initial(Some("  ru  "), Some("en")), Language::Ru);
     assert_eq!(pick_initial(Some("ru extra"), Some("en")), Language::Ru);
     assert_eq!(pick_initial(Some(""), Some("ru")), Language::Ru);
+    // Украинский: метка установщика и язык системы.
+    assert_eq!(pick_initial(Some("uk"), Some("en-US")), Language::Uk);
+    assert_eq!(pick_initial(Some("UK"), Some("en-US")), Language::Uk);
+    assert_eq!(pick_initial(None, Some("uk-UA")), Language::Uk);
+    assert_eq!(pick_initial(None, Some("uk_UA.UTF-8")), Language::Uk);
+}
+
+#[test]
+fn window_code_keeps_uk_and_defaults_to_ru() {
+    assert_eq!(window_code("ru"), "ru");
+    assert_eq!(window_code("en"), "en");
+    assert_eq!(window_code("uk"), "uk");
+    // 0.4.7: неизвестный язык окна — русский.
+    assert_eq!(window_code("de"), "ru");
+    assert_eq!(window_code(""), "ru");
 }
 
 #[test]
@@ -48,7 +63,7 @@ fn ensure_language_keeps_other_config_fields() {
     let paths = Paths::under(dir.path());
     write_state(
         &paths.file("settings.json"),
-        &json!({"config": {"language": 2, "gpuAcceleration": false}}),
+        &json!({"config": {"language": 3, "gpuAcceleration": false}}),
         JsonFormat::Store,
     )
     .unwrap();

@@ -159,10 +159,11 @@ pub struct ConfigEditor {
 }
 
 fn label_text(label: &Label, lang: Language) -> &'static str {
-    // `value[lang] || value.en || ""`
+    // `value[lang] || value.en || ""`; в каталоге `game_config` только ru и en,
+    // для украинского — английская строка.
     let own = match lang {
         Language::Ru => label.ru,
-        Language::En => label.en,
+        Language::En | Language::Uk => label.en,
     };
     if own.is_empty() { label.en } else { own }
 }

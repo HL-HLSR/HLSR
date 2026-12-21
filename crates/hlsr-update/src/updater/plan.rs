@@ -301,11 +301,12 @@ pub fn validate(raw: &Value, options: &ValidateOptions) -> Result<Plan, UpdaterE
         install_dir: install_dir.to_owned(),
         launcher_exe: launcher_exe.to_owned(),
         receipt_file: receipt_file.to_owned(),
-        language: if object.get("language").and_then(Value::as_str) == Some("en") {
-            "en"
-        } else {
-            "ru"
-        }
+        language: hlsr_core::language::window_code(
+            object
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
         .to_owned(),
     })
 }
