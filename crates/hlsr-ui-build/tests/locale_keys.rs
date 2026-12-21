@@ -1,5 +1,6 @@
-//! Каждый ключ строки из кода `hlsr-ui/src` есть в `locales/en.json` и `ru.json` (строки 0.4.9):
-//! пропавший ключ `tr()` показал бы в интерфейсе как есть, а число строк этого не ловит.
+//! Каждый ключ строки из кода `hlsr-ui/src` есть в `locales/en.json`, `ru.json` и `uk.json`
+//! (строки 0.4.9): пропавший ключ `tr()` показал бы в интерфейсе как есть, а число строк этого
+//! не ловит.
 
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -67,8 +68,12 @@ fn is_key(text: &str) -> bool {
 }
 
 #[test]
-fn every_key_used_in_code_is_in_both_locales() {
-    let (en, ru) = (locale("locales/en.json"), locale("locales/ru.json"));
+fn every_key_used_in_code_is_in_all_locales() {
+    let (en, ru, uk) = (
+        locale("locales/en.json"),
+        locale("locales/ru.json"),
+        locale("locales/uk.json"),
+    );
     let mut files = Vec::new();
     rust_files(&ui("src"), &mut files);
     let mut checked = 0;
@@ -92,7 +97,7 @@ fn every_key_used_in_code_is_in_both_locales() {
                 Some(prefix) => map.keys().any(|k| k.starts_with(prefix.as_str())),
                 None => map.contains_key(key),
             };
-            if !(known(&en) && known(&ru)) && !STALE.contains(&key) {
+            if !(known(&en) && known(&ru) && known(&uk)) && !STALE.contains(&key) {
                 let at = file.strip_prefix(ui("src")).unwrap().display();
                 missing.insert(format!("{key} ({at})"));
             }
@@ -105,7 +110,7 @@ fn every_key_used_in_code_is_in_both_locales() {
     );
     assert!(
         missing.is_empty(),
-        "ключей нет в en.json или ru.json:\n{}",
+        "ключей нет в en.json, ru.json или uk.json:\n{}",
         missing.into_iter().collect::<Vec<_>>().join("\n")
     );
 }

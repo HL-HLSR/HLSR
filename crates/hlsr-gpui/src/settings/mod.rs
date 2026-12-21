@@ -936,6 +936,7 @@ fn change_language(services: &Services, code: &str, cx: &mut App) {
     let lang = match code {
         "en" => Language::En,
         "ru" => Language::Ru,
+        "uk" => Language::Uk,
         _ => return,
     };
     let Some(shell) = ShellContext::get(cx).cloned() else {

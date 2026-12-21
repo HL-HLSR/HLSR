@@ -785,7 +785,7 @@ impl UpdateManager {
 
     /// `updater-set-language`.
     pub fn set_language(&self, value: &str) -> String {
-        let language = if value == "en" { "en" } else { "ru" };
+        let language = hlsr_core::language::window_code(value);
         lock(&self.inner.fields).language = language.to_owned();
         language.to_owned()
     }

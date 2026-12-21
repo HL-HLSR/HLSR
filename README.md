@@ -50,7 +50,7 @@ old Electron launcher lives in the
 - Rendering demos to video right from the launcher
 - Exporting your profile with all your stats
 - Showing your game status in Discord
-- Russian and English
+- Russian, English and Ukrainian
 
 And more.
 

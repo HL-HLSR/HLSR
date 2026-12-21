@@ -370,11 +370,12 @@ impl Variant {
         key
     }
 
-    /// Язык варианта: `en` = 0, `ru` = 1 (`settings.config.language`).
+    /// Язык варианта: `en` = 0, `ru` = 1, `uk` = 2 (`settings.config.language`).
     pub fn language(&self) -> Result<Language, String> {
         match self.lang.as_str() {
             "en" => Ok(Language::En),
             "ru" => Ok(Language::Ru),
+            "uk" => Ok(Language::Uk),
             other => Err(format!("язык {other}")),
         }
     }

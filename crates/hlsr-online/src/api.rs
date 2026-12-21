@@ -288,7 +288,8 @@ fn send(events: &broadcast::Sender<OnlineEvent>, channel: &'static str, payload:
 }
 
 /// `currentLocale()`: `config.language === 1` — `ru`, иначе `en` (`settings.json` читается
-/// заново при каждом вызове, как `new Store` 0.4.7).
+/// заново при каждом вызове, как `new Store` 0.4.7). Украинский отдаётся как `en`: новости,
+/// диалог ссылок и телеметрия 0.4.7 знают только `ru` и `en`.
 pub fn current_locale(user_data_dir: &Path) -> &'static str {
     let paths = Paths {
         data_dir: user_data_dir.to_path_buf(),

@@ -484,7 +484,7 @@ impl LinuxUpdateManager {
 
     /// `updater-set-language`: на Linux язык не хранится.
     pub fn set_language(&self, language: &str) -> &'static str {
-        if language == "en" { "en" } else { "ru" }
+        hlsr_core::language::window_code(language)
     }
 
     /// `boot-gate-run`.

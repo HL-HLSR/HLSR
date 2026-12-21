@@ -18,6 +18,7 @@ pub fn tr(lang: Language, key: &str, args: &[&str]) -> String {
     let table = match lang {
         Language::En => strings::EN,
         Language::Ru => strings::RU,
+        Language::Uk => strings::UK,
     };
     match lookup(table, key).or_else(|| lookup(strings::EN, key)) {
         Some(text) => parse(text, args),
@@ -120,7 +121,7 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
-        for table in [strings::EN, strings::RU] {
+        for table in [strings::EN, strings::RU, strings::UK] {
             assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0));
         }
     }

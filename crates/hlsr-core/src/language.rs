@@ -1,4 +1,4 @@
-//! Язык интерфейса: номер в `config.language`, как в 0.4.7 (0 — en, 1 — ru).
+//! Язык интерфейса: номер в `config.language`, как в 0.4.7 (0 — en, 1 — ru); 2 — uk.
 
 use crate::settings::Settings;
 
@@ -6,6 +6,7 @@ use crate::settings::Settings;
 pub enum Language {
     En = 0,
     Ru = 1,
+    Uk = 2,
 }
 
 impl Language {
@@ -17,6 +18,7 @@ impl Language {
         match self {
             Language::En => "en",
             Language::Ru => "ru",
+            Language::Uk => "uk",
         }
     }
 
@@ -24,13 +26,15 @@ impl Language {
         match index {
             0 => Some(Language::En),
             1 => Some(Language::Ru),
+            2 => Some(Language::Uk),
             _ => None,
         }
     }
 }
 
 /// Язык первого запуска, как `initial-language.js` 0.4.7: метка установщика
-/// `ru`/`en` главнее; иначе язык системы `ru`, `ru-*`, `ru_*` → русский; иначе английский.
+/// `ru`/`en` главнее; иначе язык системы `ru`/`uk` (`ru-*`, `ru_*` и т. п.) →
+/// соответствующий язык; иначе английский.
 pub fn pick_initial(installer_origin: Option<&str>, system_locale: Option<&str>) -> Language {
     // 0.4.7 берёт из вывода `reg.exe query` первое слово после REG_SZ.
     let origin = installer_origin
@@ -39,13 +43,28 @@ pub fn pick_initial(installer_origin: Option<&str>, system_locale: Option<&str>)
     match origin.as_deref() {
         Some("ru") => return Language::Ru,
         Some("en") => return Language::En,
+        // 0.4.7 украинского не знает; это наше дополнение.
+        Some("uk") => return Language::Uk,
         _ => {}
     }
     let locale = system_locale.unwrap_or_default().to_lowercase();
     if locale == "ru" || locale.starts_with("ru-") || locale.starts_with("ru_") {
         Language::Ru
+    } else if locale == "uk" || locale.starts_with("uk-") || locale.starts_with("uk_") {
+        Language::Uk
     } else {
         Language::En
+    }
+}
+
+/// Код языка окна установщика и обновления (`InstallerState.language`, поле
+/// `language` плана, `updater-set-language`): `en` и `uk` — как пришло, иначе
+/// `ru` (0.4.7 знала только `ru` и `en`).
+pub fn window_code(code: &str) -> &'static str {
+    match code {
+        "en" => "en",
+        "uk" => "uk",
+        _ => "ru",
     }
 }
 

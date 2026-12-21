@@ -272,12 +272,19 @@ pub fn library_root(user_data: &Path) -> String {
     cleanup_cli::library_path_from(user_data).unwrap_or_else(|| layout::LIBRARY_ROOT.to_owned())
 }
 
-/// Язык окна: метка `-ru.exe`/`-en.exe` в имени установщика, иначе язык системы.
+/// Язык окна: метка `-ru.exe`/`-en.exe` в имени установщика, иначе язык системы
+/// (`ru*` → `ru`, `uk*` → `uk`, остальное — `en`).
 pub fn language(locale: &str, setup_file: Option<&str>) -> &'static str {
     if let Some(origin) = setup_file.and_then(registry::origin_of) {
         return origin;
     }
-    if locale.starts_with("ru") { "ru" } else { "en" }
+    if locale.starts_with("ru") {
+        "ru"
+    } else if locale.starts_with("uk") {
+        "uk"
+    } else {
+        "en"
+    }
 }
 
 /// Установщик, к которому ведёт «Назад» после удаления (`returnSetupOf`): только существующий
@@ -1090,12 +1097,7 @@ impl UninstallBackend {
         let state = InstallerState {
             phase: Phase::UninstallConfirm,
             directory: run.install_dir.clone(),
-            language: if services.locale.starts_with("ru") {
-                "ru"
-            } else {
-                "en"
-            }
-            .to_owned(),
+            language: language(&services.locale, None).to_owned(),
             can_uninstall: true,
             version: Some(services.version.clone()),
             can_go_back: Some(return_setup.is_some()),
